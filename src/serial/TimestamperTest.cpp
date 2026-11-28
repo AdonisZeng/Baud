@@ -226,7 +226,91 @@ int main(int argc, char **argv)
               "Store 估计周期与时间戳器一致");
     }
 
-    // ---- 6b. 缓冲窗口：按时间裁剪数据（硬上限，超出即丢）----
+    // ---- 6b. 区间统计：最小 / 最大 / 平均 / 中位数 ----
+    {
+        ChannelStore store;
+        FrameBatch frames;
+        // 0..9 共 10 个样本（偶数个，中位数取中间两数的平均）
+        for (int i = 0; i < 10; ++i) {
+            Frame frame;
+            frame.t = 0.001 * (i + 1);
+            frame.values = {static_cast<double>(i)};
+            frames.append(frame);
+        }
+        store.appendFrames(frames);
+
+        // 全区间 0..9：min 0 / max 9 / mean 4.5 / median (4+5)/2 = 4.5
+        const ChannelStore::RangeStats all = store.rangeStats(0, 0, 9);
+        check(all.hasData && all.count == 10, "区间统计：全区间样本数为 10");
+        check(all.minValue == 0.0 && all.maxValue == 9.0, "区间统计：极值正确");
+        check(std::fabs(all.mean - 4.5) < 1e-12,
+              QStringLiteral("区间统计：平均值 = 4.5（实测 %1）").arg(all.mean));
+        check(std::fabs(all.median - 4.5) < 1e-12,
+              QStringLiteral("区间统计：偶数个样本的中位数取中间两数平均（实测 %1）")
+                  .arg(all.median));
+
+        // 子区间 2..6 共 5 个（奇数个）：min 2 / max 6 / mean 4 / median 4
+        const ChannelStore::RangeStats sub = store.rangeStats(0, 2, 6);
+        check(sub.hasData && sub.count == 5, "区间统计：子区间样本数为 5");
+        check(sub.minValue == 2.0 && sub.maxValue == 6.0, "区间统计：子区间极值正确");
+        check(std::fabs(sub.mean - 4.0) < 1e-12, "区间统计：子区间平均值 = 4");
+        check(std::fabs(sub.median - 4.0) < 1e-12, "区间统计：奇数个样本的中位数取正中");
+
+        // 乱序输入：中位数不能依赖插入顺序
+        ChannelStore shuffled;
+        FrameBatch unsorted;
+        const double values[] = {5.0, 1.0, 4.0, 2.0, 3.0};
+        for (int i = 0; i < 5; ++i) {
+            Frame frame;
+            frame.t = 0.001 * (i + 1);
+            frame.values = {values[i]};
+            unsorted.append(frame);
+        }
+        shuffled.appendFrames(unsorted);
+        const ChannelStore::RangeStats ordered = shuffled.rangeStats(0, 0, 4);
+        check(ordered.minValue == 1.0 && ordered.maxValue == 5.0,
+              "区间统计：乱序输入的极值正确");
+        check(std::fabs(ordered.median - 3.0) < 1e-12,
+              QStringLiteral("区间统计：乱序输入的中位数 = 3（实测 %1）").arg(ordered.median));
+
+        // 非有限值必须跳过，不能污染平均值（nan 会让 mean 变成 nan）
+        ChannelStore dirty;
+        FrameBatch dirtyFrames;
+        for (int i = 0; i < 4; ++i) {
+            Frame frame;
+            frame.t = 0.001 * (i + 1);
+            frame.values = {i == 1 ? std::nan("")
+                                   : (i == 2 ? std::numeric_limits<double>::infinity()
+                                             : static_cast<double>(i))};
+            dirtyFrames.append(frame);
+        }
+        dirty.appendFrames(dirtyFrames);
+        const ChannelStore::RangeStats clean = dirty.rangeStats(0, 0, 3);
+        check(clean.hasData && clean.count == 2,
+              QStringLiteral("区间统计：跳过 nan/inf 后样本数为 2（实测 %1）").arg(clean.count));
+        check(clean.minValue == 0.0 && clean.maxValue == 3.0,
+              "区间统计：跳过 nan/inf 后极值只来自有效样本");
+        check(std::fabs(clean.mean - 1.5) < 1e-12,
+              QStringLiteral("区间统计：nan/inf 不参与平均值（实测 %1）").arg(clean.mean));
+        check(std::fabs(clean.median - 1.5) < 1e-12, "区间统计：nan/inf 不参与中位数");
+
+        // 越界与空区间
+        const ChannelStore::RangeStats empty = store.rangeStats(0, 8, 3);
+        check(!empty.hasData, "区间统计：from > to 时无数据");
+        const ChannelStore::RangeStats badChannel = store.rangeStats(5, 0, 9);
+        check(!badChannel.hasData, "区间统计：通道号越界时无数据");
+        check(store.rangeStats(0, 100, 200).hasData == false,
+              "区间统计：完全在缓冲之外时无数据");
+
+        // computeMedian=false（通道表最近 1000 点极值走这条路径）：
+        // 极值与平均值照常给出，样本数同样只计有效值
+        const ChannelStore::RangeStats light = store.rangeStats(0, 0, 9, false);
+        check(light.hasData && light.count == 10 && light.minValue == 0.0
+                  && light.maxValue == 9.0 && std::fabs(light.mean - 4.5) < 1e-12,
+              "区间统计：跳过中位数时 min/max/mean/count 仍正确");
+    }
+
+    // ---- 6b2. 缓冲窗口：按时间裁剪数据（硬上限，超出即丢）----
     {
         ChannelStore store;
         FrameBatch frames;

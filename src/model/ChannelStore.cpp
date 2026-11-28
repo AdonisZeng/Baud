@@ -279,32 +279,66 @@ void ChannelStore::readRange(qint64 from, qint64 to,
     }
 }
 
-bool ChannelStore::rangeMinMax(int channel, qint64 from, qint64 to,
-                               double &minValue, double &maxValue) const
+ChannelStore::RangeStats ChannelStore::rangeStats(int channel, qint64 from, qint64 to,
+                                                 bool computeMedian) const
 {
+    RangeStats stats;
     if (channel < 0 || channel >= m_channelCount || m_sampleCount <= 0)
-        return false;
+        return stats;
 
     from = std::max(from, firstStoredIndex());
     to = std::min(to, m_sampleCount - 1);
     if (from > to)
-        return false;
+        return stats;
 
-    bool found = false;
     const auto &data = m_data.at(channel);
+
+    // 第一遍：极值 + 求和，同时把有效样本收进临时缓冲（中位数要用）。
+    // 区间长度上限是 kCapacity，复用成员缓冲，避免每 250 ms 重新分配一大块内存。
+    QVector<double> &samples = m_statsScratch;
+    samples.clear();
+    if (computeMedian)
+        samples.reserve(static_cast<qsizetype>(to - from + 1));
+
+    double sum = 0.0;
     for (qint64 index = from; index <= to; ++index) {
         const double value = data.at(index % kCapacity);
         if (!std::isfinite(value))
             continue;
-        if (!found) {
-            minValue = maxValue = value;
-            found = true;
+        if (!stats.hasData) {
+            stats.minValue = stats.maxValue = value;
+            stats.hasData = true;
         } else {
-            minValue = std::min(minValue, value);
-            maxValue = std::max(maxValue, value);
+            stats.minValue = std::min(stats.minValue, value);
+            stats.maxValue = std::max(stats.maxValue, value);
         }
+        sum += value;
+        if (computeMedian)
+            samples.append(value);
+        else
+            ++stats.count;
     }
-    return found;
+    if (!stats.hasData)
+        return stats;
+
+    if (computeMedian)
+        stats.count = samples.size();
+    stats.mean = sum / static_cast<double>(stats.count);
+    if (!computeMedian)
+        return stats;
+
+    // 第二遍：中位数。偶数个取中间两数的平均；用 nth_element 做线性选择，
+    // 不对整个区间排序（一个缓冲窗口内最多 20 万点）。
+    const qsizetype middle = samples.size() / 2;
+    std::nth_element(samples.begin(), samples.begin() + middle, samples.end());
+    const double upperMedian = samples.at(middle);
+    if (samples.size() % 2 == 1) {
+        stats.median = upperMedian;
+    } else {
+        const double lowerMedian = *std::max_element(samples.begin(), samples.begin() + middle);
+        stats.median = (lowerMedian + upperMedian) / 2.0;
+    }
+    return stats;
 }
 
 QVector<double> ChannelStore::latestValues() const

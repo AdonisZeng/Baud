@@ -117,10 +117,9 @@ ScopePlot::ScopePlot(QWidget *parent)
                     m_followLatest = false;
                     emit followLatestChanged(false);
                 }
-                if (m_measureTimer.hasExpired(250)) {
-                    updateMeasurement();
-                    m_measureTimer.restart();
-                }
+                // 缩放/拖动会移动 A/B（左右边界随缓冲滑动），统计要跟着刷新；
+                // 节流与退避统一交给 maybeUpdateMeasurement()
+                maybeUpdateMeasurement();
             });
     connect(yAxis, qOverload<const QCPRange &>(&QCPAxis::rangeChanged), this,
             [this](const QCPRange &) {
@@ -545,10 +544,7 @@ void ScopePlot::refresh()
     // 竖线不会跟着波形左移，但穿过竖线的通道值会实时刷新。
     if (m_mouseInside)
         syncHover(m_lastMousePos, false);
-    if (m_measureTimer.hasExpired(250)) {
-        updateMeasurement();
-        m_measureTimer.restart();
-    }
+    maybeUpdateMeasurement();
     replot(QCustomPlot::rpQueuedReplot);
 }
 
@@ -1172,6 +1168,9 @@ void ScopePlot::hideHover()
 
 void ScopePlot::updateMeasurement()
 {
+    QElapsedTimer cost;
+    cost.start();
+
     MeasurementInfo info;
     info.from = markerX(m_measureA);
     info.to = markerX(m_measureB);
@@ -1197,13 +1196,24 @@ void ScopePlot::updateMeasurement()
                 const qint64 toIndex = m_store->indexAtTime(upper);
                 if (fromIndex >= 0 && m_store->timeAt(fromIndex) < lower)
                     ++fromIndex;
-                if (fromIndex >= 0 && toIndex >= fromIndex)
-                    stat.hasData = m_store->rangeMinMax(channel, fromIndex, toIndex,
-                                                        stat.minValue, stat.maxValue);
+                if (fromIndex >= 0 && toIndex >= fromIndex) {
+                    const ChannelStore::RangeStats stats =
+                        m_store->rangeStats(channel, fromIndex, toIndex);
+                    stat.hasData = stats.hasData;
+                    stat.count = stats.count;
+                    stat.minValue = stats.minValue;
+                    stat.maxValue = stats.maxValue;
+                    stat.meanValue = stats.mean;
+                    stat.medianValue = stats.median;
+                }
             } else {
                 const auto data = m_graphs.at(channel)->data();
                 const auto begin = data->findBegin(lower, false);
                 const auto end = data->findEnd(upper, false);
+                // 曲线分支同样要给出平均/中位数：先把有效值收齐，再线性选择
+                QVector<double> samples;
+                samples.reserve(end - begin);
+                double sum = 0.0;
                 for (auto it = begin; it != end; ++it) {
                     if (!std::isfinite(it->value))
                         continue;
@@ -1214,6 +1224,22 @@ void ScopePlot::updateMeasurement()
                         stat.minValue = std::min(stat.minValue, it->value);
                         stat.maxValue = std::max(stat.maxValue, it->value);
                     }
+                    sum += it->value;
+                    samples.append(it->value);
+                }
+                if (stat.hasData) {
+                    stat.count = samples.size();
+                    stat.meanValue = sum / static_cast<double>(stat.count);
+                    const qsizetype middle = samples.size() / 2;
+                    std::nth_element(samples.begin(), samples.begin() + middle,
+                                     samples.end());
+                    const double upperMedian = samples.at(middle);
+                    stat.medianValue =
+                        samples.size() % 2 == 1
+                            ? upperMedian
+                            : (*std::max_element(samples.begin(), samples.begin() + middle)
+                               + upperMedian)
+                                  / 2.0;
                 }
             }
             info.stats.append(stat);
@@ -1231,14 +1257,40 @@ void ScopePlot::updateMeasurement()
         key += QLatin1Char('|');
         key += QString::number(stat.channel);
         key += QLatin1Char(':');
-        key += stat.hasData ? QString::number(stat.minValue, 'g', 12) : QStringLiteral("-");
+        if (!stat.hasData) {
+            key += QStringLiteral("-");
+            continue;
+        }
+        key += QString::number(stat.count);
         key += QLatin1Char(',');
-        key += stat.hasData ? QString::number(stat.maxValue, 'g', 12) : QStringLiteral("-");
+        key += QString::number(stat.minValue, 'g', 12);
+        key += QLatin1Char(',');
+        key += QString::number(stat.maxValue, 'g', 12);
+        key += QLatin1Char(',');
+        key += QString::number(stat.meanValue, 'g', 12);
+        key += QLatin1Char(',');
+        key += QString::number(stat.medianValue, 'g', 12);
     }
     if (key != m_lastMeasurement) {
         m_lastMeasurement = key;
         emit measurementChanged(info);
     }
+
+    m_lastMeasureCostMs = cost.elapsed();
+}
+
+// 周期性刷新用的节流入口：基础间隔 250 ms，但统计本身很贵时按 4 倍耗时退避
+// （大区间 + 多通道时中位数要做线性选择，实测 64 通道 × 20 万点约 100 ms，
+// 固定 250 ms 会吃掉 40% 的 GUI 线程）。
+// 用户主动改 A/B、缩放、切换通道等操作仍走 updateMeasurement() 立即刷新。
+void ScopePlot::maybeUpdateMeasurement()
+{
+    const qint64 interval = std::max<qint64>(250, m_lastMeasureCostMs * 4);
+    if (!m_measureTimer.hasExpired(interval))
+        return;
+
+    updateMeasurement();
+    m_measureTimer.restart();
 }
 
 void ScopePlot::setFollow(bool follow, bool autoY)

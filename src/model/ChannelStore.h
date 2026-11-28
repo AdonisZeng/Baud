@@ -17,6 +17,16 @@ public:
     // 自动估计采样周期与抖动时使用的窗口长度（帧）
     static constexpr int kDtWindow = 64;
 
+    // 一个通道在某个样本区间内的统计结果（非有限值一律跳过）
+    struct RangeStats {
+        bool hasData = false;
+        qint64 count = 0;      // 参与统计的有效样本数（已排除 nan/inf）
+        double minValue = 0.0;
+        double maxValue = 0.0;
+        double mean = 0.0;     // 算术平均
+        double median = 0.0;   // 中位数（偶数个取中间两数的平均）
+    };
+
     FrameBatch appendFrames(const FrameBatch &frames);
     void clear();
 
@@ -30,8 +40,12 @@ public:
     qint64 firstStoredIndex() const;
 
     double valueAt(int channel, qint64 index) const;
-    bool rangeMinMax(int channel, qint64 from, qint64 to,
-                     double &minValue, double &maxValue) const;
+    // 区间统计：最小 / 最大 / 平均 / 中位数，一次扫描完成（中位数额外做一次
+    // 线性选择，不整体排序）。非有限值一律跳过，与绘图、导出、极值语义一致。
+    // computeMedian=false 时只算 min/max/mean：通道表的“最近 1000 点极值”
+    // 每 250 ms 刷一次且用不到中位数，没必要为此做线性选择。
+    RangeStats rangeStats(int channel, qint64 from, qint64 to,
+                          bool computeMedian = true) const;
     QVector<double> latestValues() const;
 
     // 第 index 帧的时间轴坐标（秒，相对本次会话起点）
@@ -66,4 +80,7 @@ private:
     QVector<QVector<double>> m_data;
     // 与 m_data 同槽位的时间轴（秒，SerialWorker 侧以连接时刻为零点）
     QVector<double> m_times;
+    // rangeStats() 的中位数临时缓冲：复用同一块内存，
+    // 避免每 250 ms 为每个可见通道重新分配最多 20 万个 double。
+    mutable QVector<double> m_statsScratch;
 };

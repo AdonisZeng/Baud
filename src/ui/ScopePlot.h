@@ -21,15 +21,18 @@ class QEvent;
 class QMouseEvent;
 class QWheelEvent;
 
-// 单个通道在测量区间 [A, B] 内的极值（只统计可见通道）
+// 单个通道在测量区间 [A, B] 内的统计结果（只统计可见通道）
 struct MeasureStat {
     int channel = 0;
     bool hasData = false;
+    qint64 count = 0;         // 区间内参与统计的有效样本数
     double minValue = 0.0;
     double maxValue = 0.0;
+    double meanValue = 0.0;   // 区间算术平均
+    double medianValue = 0.0; // 区间中位数
 };
 
-// 一次测量结果：A/B 时间 + 各可见通道极值
+// 一次测量结果：A/B 时间 + 各可见通道统计
 struct MeasurementInfo {
     bool hasRange = false;   // A/B 都是有效时间坐标
     bool hasData = false;    // 至少已收到一个采样点
@@ -143,6 +146,9 @@ private:
     void syncHover(const QPoint &pos, bool requestReplot = true);
     void hideHover();
     void updateMeasurement();
+    // 周期刷新时按上次统计耗时退避：区间覆盖整个 20 万点缓冲、64 个通道全可见时
+    // 一次统计要 ~100 ms，固定 250 ms 节流会吃掉 40% 的 GUI 线程。
+    void maybeUpdateMeasurement();
     void setFollow(bool follow, bool autoY);
 
     bool isXBand(const QPoint &pos) const;
@@ -193,4 +199,6 @@ private:
     bool m_settingRange = false;
     QString m_lastMeasurement;
     QElapsedTimer m_measureTimer;
+    // 上一次 updateMeasurement() 的耗时（毫秒），用于自适应节流间隔
+    qint64 m_lastMeasureCostMs = 0;
 };

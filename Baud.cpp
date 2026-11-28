@@ -107,7 +107,7 @@ QString userGuideHtml()
 <ul>
 <li>通道编号从 <b>CH0</b> 开始（与协议里的 ch0 对应）。通道面板可勾选显示 / 隐藏。</li>
 <li>通道面板的当前值、最小值、最大值为最近 1000 点统计；鼠标悬停单元格可查看完整精度。</li>
-<li>测量区间（A→B）面板显示 Δt 以及每个可见通道在该区间内的最小 / 最大值。</li>
+<li>测量区间（A→B）面板显示 Δt 以及每个可见通道在该区间内的最小值、最大值、平均值与中位数；鼠标悬停单元格可查看完整精度与区间样本数。</li>
 </ul>
 
 <h3>通道配置（名称 / 状态码 / 错误码）</h3>
@@ -485,8 +485,8 @@ void Baud::buildUi()
     channelLayout->addWidget(m_channelConfigButton);
     leftLayout->addWidget(channelGroup, 1);
 
-    // 测量区间面板：A/B 之间的每通道极值。原先挤在波形下方的小字标签看不清，
-    // 这里单独开一块区域放在通道表下面。
+    // 测量区间面板：A/B 之间的每通道统计（最小 / 最大 / 平均 / 中位数）。
+    // 原先挤在波形下方的小字标签看不清，这里单独开一块区域放在通道表下面。
     QGroupBox *measureGroup = new QGroupBox(QStringLiteral("测量区间（A→B）"), left);
     QVBoxLayout *measureLayout = new QVBoxLayout(measureGroup);
     measureLayout->setContentsMargins(10, 14, 10, 10);
@@ -513,9 +513,12 @@ void Baud::buildUi()
 
     measureLayout->addLayout(measureHeaderLayout);
 
-    m_measureTable = new QTableWidget(0, 3, measureGroup);
+    // 每通道一行：通道名 + 区间最小 / 最大 / 平均 / 中位数。
+    // 五列在 320 px 的左侧面板里仍然放得下（通道列固定，其余等分）。
+    m_measureTable = new QTableWidget(0, 5, measureGroup);
     m_measureTable->setHorizontalHeaderLabels(
-        {QStringLiteral("通道"), QStringLiteral("区间最小"), QStringLiteral("区间最大")});
+        {QStringLiteral("通道"), QStringLiteral("最小"), QStringLiteral("最大"),
+         QStringLiteral("平均"), QStringLiteral("中位")});
     m_measureTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_measureTable->setSelectionMode(QAbstractItemView::NoSelection);
     m_measureTable->setAlternatingRowColors(true);
@@ -525,9 +528,9 @@ void Baud::buildUi()
     m_measureTable->setFont(QFont(QStringLiteral("Consolas"), 10));
     QHeaderView *measureHeader = m_measureTable->horizontalHeader();
     measureHeader->setSectionResizeMode(0, QHeaderView::Fixed);
-    measureHeader->setSectionResizeMode(1, QHeaderView::Stretch);
-    measureHeader->setSectionResizeMode(2, QHeaderView::Stretch);
-    m_measureTable->setColumnWidth(0, 72);
+    for (int column = 1; column < 5; ++column)
+        measureHeader->setSectionResizeMode(column, QHeaderView::Stretch);
+    m_measureTable->setColumnWidth(0, 62);
     // 通道多时表格内部滚动，别把左侧面板顶爆
     m_measureTable->setMaximumHeight(120);
     measureLayout->addWidget(m_measureTable);
@@ -726,13 +729,28 @@ void Baud::buildUi()
                     // 行的顺序只包含可见通道，主题切换要按真实通道号重新取色
                     nameItem->setData(Qt::UserRole, stat.channel);
 
-                    QTableWidgetItem *minItem = ensureItem(1);
-                    minItem->setText(formatStat(stat.hasData, stat.minValue));
-                    minItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-
-                    QTableWidgetItem *maxItem = ensureItem(2);
-                    maxItem->setText(formatStat(stat.hasData, stat.maxValue));
-                    maxItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                    // 单元格显示 6 位有效数字，完整精度与样本数放 tooltip
+                    const struct {
+                        int column;
+                        double value;
+                        QString label;
+                    } columns[] = {
+                        {1, stat.minValue, QStringLiteral("区间最小值")},
+                        {2, stat.maxValue, QStringLiteral("区间最大值")},
+                        {3, stat.meanValue, QStringLiteral("区间平均值")},
+                        {4, stat.medianValue, QStringLiteral("区间中位数")},
+                    };
+                    for (const auto &spec : columns) {
+                        QTableWidgetItem *item = ensureItem(spec.column);
+                        item->setText(formatStat(stat.hasData, spec.value));
+                        item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                        item->setToolTip(
+                            stat.hasData
+                                ? QStringLiteral("%1：%2\n区间样本数：%3")
+                                      .arg(spec.label, ValueFormat::formatExact(spec.value),
+                                           QString::number(stat.count))
+                                : QStringLiteral("该通道在区间内没有有效样本"));
+                    }
                 }
             });
     connect(m_sendButton, &QPushButton::clicked, this, &Baud::onSendClicked);
@@ -1613,11 +1631,12 @@ void Baud::updateChannelTable()
                 item->setToolTip(tip);
         }
 
-        double minValue = 0.0;
-        double maxValue = 0.0;
-        const bool hasRange = m_store.rangeMinMax(channel, from, to, minValue, maxValue);
-        setValueCell(channel, 3, hasRange, minValue);
-        setValueCell(channel, 4, hasRange, maxValue);
+        // 通道表只关心最近 1000 点的最小 / 最大，与测量面板共用 rangeStats，
+        // 免得“是否跳过 nan”在两条路径上出现分歧（这里不传 computeMedian）。
+        const ChannelStore::RangeStats stats =
+            m_store.rangeStats(channel, from, to, /*computeMedian=*/false);
+        setValueCell(channel, 3, stats.hasData, stats.minValue);
+        setValueCell(channel, 4, stats.hasData, stats.maxValue);
     }
 }
 
