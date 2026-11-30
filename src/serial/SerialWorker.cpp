@@ -20,7 +20,9 @@ SerialWorker::SerialWorker(QObject *parent)
     m_flushTimer = new QTimer(this);
     m_flushTimer->setInterval(kFlushIntervalMs);
     m_flushTimer->setSingleShot(false);
-    connect(m_flushTimer, &QTimer::timeout, this, &SerialWorker::flushPending);
+    // 不能直接把 &SerialWorker::flushPending 交给 connect：
+    // 带默认实参的成员函数取地址后不匹配 Qt 的槽签名，用 lambda 包一层
+    connect(m_flushTimer, &QTimer::timeout, this, [this]() { flushPending(); });
 }
 
 SerialWorker::~SerialWorker()
@@ -80,16 +82,26 @@ void SerialWorker::closePortInternal(bool notify)
     if (m_flushTimer)
         m_flushTimer->stop();
 
-    flushPending();
+    flushPending(true);
 
+    // 必须在 close() 之前置位：close() 挂住时，任何后续回调都不该再认为端口可用
     m_open = false;
+    // 先断开信号再关：设备已掉线时 close() 可能长时间不返回，
+    // 期间 QSerialPort 仍可能发 errorOccurred/readyRead，回调进已失效状态。
     m_port->disconnect(this);
+    // clear() 只丢弃读写缓冲，比 close() 轻；真正释放句柄仍靠 close()，
+    // 但它必须在没有回调的前提下执行。
+    m_port->clear();
     m_port->close();
-    delete m_port;
+    // 不能用 delete：close() 期间若有其它线程仍在持有该对象的引用会崩，
+    // 而且删除会在关闭路径上再跑一次析构。交给事件循环回收。
+    m_port->deleteLater();
     m_port = nullptr;
     m_parser.reset();
     m_pendingRaw.clear();
     m_pendingFrames.clear();
+    m_backpressured = false;
+    m_deferredCount = 0;
 
     if (notify)
         emit closed();
@@ -146,8 +158,16 @@ void SerialWorker::onReadyRead()
         if (timingChanged && shouldReportTiming(chunkTime))
             emit timingUpdated(m_timestamper.period(), m_timestamper.jitter());
         m_pendingFrames += frames;
-        if (m_pendingFrames.size() > kPendingFrameLimit)
-            flushPending();
+        // 背压期间 pending 会一直攒，必须有硬上限：超过 kPendingFrameLimit 就
+        // 丢掉最旧的一半。宁可少画一段，也不能让串口线程把内存吃光。
+        if (m_pendingFrames.size() > kPendingFrameLimit) {
+            if (m_backpressure
+                && m_backpressure->load(std::memory_order_relaxed) >= kMaxQueuedBatches) {
+                m_pendingFrames.remove(0, m_pendingFrames.size() / 2);
+            } else {
+                flushPending();
+            }
+        }
     }
 }
 
@@ -165,15 +185,52 @@ bool SerialWorker::shouldReportTiming(double now)
     return true;
 }
 
-void SerialWorker::flushPending()
+void SerialWorker::flushPending(bool force)
 {
-    if (!m_pendingRaw.isEmpty()) {
-        emit rawBytesReceived(m_pendingRaw);
-        m_pendingRaw.clear();
+    const bool hasRaw = !m_pendingRaw.isEmpty();
+    const bool hasFrames = !m_pendingFrames.isEmpty();
+    if (!hasRaw && !hasFrames)
+        return;
+
+    // 背压：GUI 线程欠着的批次太多时先不发，数据继续攒在本线程的 pending 缓冲里，
+    // 下次 flush 合并成一个更大的批次。这样 GUI 卡住时事件队列不会无限膨胀
+    // （原来每 16 ms 无条件 emit，GUI 一慢就形成“越积越卡”的正反馈）。
+    // 但背压不能无限期：万一计数因为丢批次卡在高位，串口线程会永久停发，
+    // 表现为“连接着却再也不来数据”。超过上限就强行放行一批。
+    // force=true 用于关闭端口：残留的最后一批必须送出去，不能静默丢掉。
+    if (!force && m_backpressure
+        && m_backpressure->load(std::memory_order_relaxed) >= kMaxQueuedBatches) {
+        if (++m_deferredCount < kMaxDeferredFlushes) {
+            m_backpressured = true;
+            return;
+        }
+        // 强行放行：计数清零重新开始，接受一次 GUI 抖动
+        m_deferredCount = 0;
+        m_backpressure->store(0, std::memory_order_relaxed);
+    } else if (!force) {
+        m_deferredCount = 0;
     }
-    if (!m_pendingFrames.isEmpty()) {
-        emit framesReceived(m_pendingFrames);
-        m_pendingFrames.clear();
+
+    // 攒了多轮才发出去时，把定时器调快一点，尽快把积压送走
+    if (m_backpressured && m_flushTimer && m_open) {
+        m_backpressured = false;
+        m_flushTimer->start(kFlushIntervalMs);
+    }
+
+    if (hasFrames) {
+        if (m_backpressure)
+            m_backpressure->fetch_add(1, std::memory_order_relaxed);
+        // 先换出来再 emit：emit 会同步投递到 GUI 队列，之后本线程不再碰这批数据
+        FrameBatch batch;
+        batch.swap(m_pendingFrames);
+        emit framesReceived(batch);
+    }
+    if (hasRaw) {
+        if (m_backpressure)
+            m_backpressure->fetch_add(1, std::memory_order_relaxed);
+        QByteArray raw;
+        raw.swap(m_pendingRaw);
+        emit rawBytesReceived(raw);
     }
 }
 

@@ -7,10 +7,16 @@
 #include "model/ChannelConfig.h"
 #include "model/ChannelStore.h"
 #include "protocol/ProtocolTypes.h"
+#include "serial/PortEnumerator.h"
 #include "serial/SerialSettings.h"
 #include "ui_Baud.h"
 
 #include <QMainWindow>
+
+#include <QElapsedTimer>
+
+#include <atomic>
+#include <memory>
 
 class QAction;
 class QCloseEvent;
@@ -42,6 +48,8 @@ signals:
     void closePortRequested();
     void protocolChangeRequested(ProtocolMode mode);
     void writeRequested(const QByteArray &bytes);
+    // 请求后台枚举串口（GUI 线程不阻塞）
+    void portScanRequested();
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -53,6 +61,7 @@ private slots:
     void onProtocolChanged(int index);
     void onRefreshPortsClicked();
     void onPortRefreshTimer();
+    void onPortsEnumerated(const PortEntryList &ports);
     void onWorkerOpened();
     void onWorkerClosed();
     void onWorkerProtocolApplied();
@@ -62,6 +71,7 @@ private slots:
     void onUiTimer();
     void onRateTimer();
     void onRenderTimer();
+    void onWatchdogTimer();
     void onSendClicked();
     void onRawModeChanged(int index);
     void onSendModeChanged(int index);
@@ -76,8 +86,15 @@ private slots:
 private:
     void buildUi();
     void setupSerialThread();
+    void setupPortThread();
     void setupTimers();
     void refreshPorts();
+    // 请求异步枚举串口（结果由 onPortsEnumerated 回填下拉框）
+    void requestPortScan();
+    // 关掉并重建串口线程与 worker。worker 卡在驱动调用里时，
+    // 只能放弃旧线程（泄漏一个 QThread 对象），换一个干净线程继续用，
+    // 否则用户只能拔 USB 换口。
+    bool restartSerialThread(const QString &reason);
     void updateConnectionUi();
     void updateStatus();
     void rebuildChannelTable(int channelCount);
@@ -100,6 +117,7 @@ private:
     void appendRawData(const QByteArray &bytes);
     void resetSession();
     void stopSerialThread();
+    void stopPortThread();
     void stopIoThreads();
     void checkForUpdates(bool automatic);
 
@@ -110,6 +128,15 @@ private:
 
     SerialWorker *m_worker = nullptr;
     QThread *m_serialThread = nullptr;
+    // 在途批次计数（串口线程 → GUI 线程的背压信号量）。
+    // 用 shared_ptr 共享所有权：worker 卡死时其线程会被放弃，
+    // 它可能比本窗口活得更久，裸指针会在窗口关闭后解引用已释放内存。
+    // 串口线程重建后继续复用同一个计数器。
+    std::shared_ptr<std::atomic<int>> m_inflightBatches;
+    // 异步串口枚举线程
+    QThread *m_portThread = nullptr;
+    PortEnumerator *m_portEnumerator = nullptr;
+    bool m_portScanPending = false;
     ChannelStore m_store;
     ChannelConfig m_channelConfig;
     ScopePlot *m_scope = nullptr;
@@ -162,6 +189,8 @@ private:
     QTimer *m_uiTimer = nullptr;
     QTimer *m_rateTimer = nullptr;
     QTimer *m_portTimer = nullptr;
+    // 接收看门狗：端口 open 但长时间没有数据时主动重连一次
+    QTimer *m_watchdogTimer = nullptr;
 
     UpdateChecker *m_updateChecker = nullptr;
     UpdateDialog *m_updateDialog = nullptr;
@@ -187,6 +216,15 @@ private:
     bool m_importing = false;
     int m_lastChannelCount = 0;
     int m_hexColumn = 0;
+    // 看门狗状态：上次收到字节的时刻（单调计时器）与连续无数据的检查次数
+    QElapsedTimer m_lastRxTimer;
+    int m_idleChecks = 0;
+    // 本次打开端口后是否真的收到过数据：从没来过数据（设备本来就不发）
+    // 不能当成链路僵死，否则看门狗会无限重连
+    bool m_rxSinceOpen = false;
+    // RawData ASCII 监视页的字符总量（maximumBlockCount 只管段落数，
+    // 设备发不带换行的连续文本时会无限增长）
+    qint64 m_rawTextChars = 0;
 
     qint64 m_rxBytes = 0;
     qint64 m_acceptedFrames = 0;

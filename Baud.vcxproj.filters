@@ -68,6 +68,9 @@
     <QtMoc Include="src\serial\SerialWorker.h">
       <Filter>Serial</Filter>
     </QtMoc>
+    <QtMoc Include="src\serial\PortEnumerator.h">
+      <Filter>Serial</Filter>
+    </QtMoc>
     <QtMoc Include="src\ui\ChannelConfigDialog.h">
       <Filter>UI</Filter>
     </QtMoc>
@@ -107,6 +110,9 @@
     <ClCompile Include="src\serial\SerialWorker.cpp">
       <Filter>Serial</Filter>
     </ClCompile>
+    <ClCompile Include="src\serial\PortEnumerator.cpp">
+      <Filter>Serial</Filter>
+    </ClCompile>
     <ClCompile Include="src\serial\FrameTimestamper.cpp">
       <Filter>Serial</Filter>
     </ClCompile>
@@ -132,6 +138,9 @@
       <Filter>Update</Filter>
     </ClCompile>
     <ClInclude Include="src\Version.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\util\DiagLog.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\protocol\ProtocolTypes.h">

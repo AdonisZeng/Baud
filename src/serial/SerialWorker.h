@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QObject>
 
+#include <atomic>
 #include <memory>
 
 class QSerialPort;
@@ -23,6 +24,18 @@ class SerialWorker : public QObject {
 public:
     explicit SerialWorker(QObject *parent = nullptr);
     ~SerialWorker() override;
+
+    // GUI 侧“在途批次”计数（与 Baud 共享所有权）。
+    // 必须用 shared_ptr 而不是裸指针：worker 卡死时其线程会被放弃，
+    // 它可能比 Baud 活得更久，裸指针会在窗口关闭后解引用已释放内存。
+    // 必须在 moveToThread/start 之前、在 GUI 线程里设置。
+    // 超过 kMaxQueuedBatches 时暂缓发送，把数据攒在本线程的 pending 缓冲里
+    // 合并成更大的批次——否则 GUI 一卡，事件队列就会无限膨胀，越积越卡。
+    using BackpressureCounter = std::shared_ptr<std::atomic<int>>;
+    void setBackpressureCounter(const BackpressureCounter &counter)
+    {
+        m_backpressure = counter;
+    }
 
 public slots:
     void openPort(const SerialSettings &settings, ProtocolMode mode);
@@ -42,7 +55,8 @@ signals:
 
 private slots:
     void onReadyRead();
-    void flushPending();
+    // force=true 时忽略背压，用于关闭端口时送出残留的最后一批
+    void flushPending(bool force = false);
     void onSerialError(QSerialPort::SerialPortError error);
 
 private:
@@ -54,7 +68,12 @@ private:
 
     static constexpr int kFlushIntervalMs = 16;
     static constexpr int kRawPendingLimit = 1024 * 1024;
+    // pending 帧上限：超过就直接发出去，避免内存无限增长（真丢数据也比卡死好）
     static constexpr int kPendingFrameLimit = 20000;
+    // 在途批次数上限：GUI 已排队的批次超过这个数就暂缓发送，合并成大批次。
+    // 一次 flush 最多产生两批（raw + frames），正常 16 ms 节拍下计数在 0~2 之间
+    // 波动，取 6 既不会误伤正常渲染，也能在 GUI 真卡住时把队列按在个位数。
+    static constexpr int kMaxQueuedBatches = 6;
 
     QSerialPort *m_port = nullptr;
     std::unique_ptr<IProtocolParser> m_parser;
@@ -71,4 +90,12 @@ private:
     // 上报节流：记录上次上报时刻（秒，连接后）与是否已上报过
     double m_lastTimingReportTime = 0.0;
     bool m_timingReported = false;
+    // 在途批次计数（与 Baud 共享所有权）；为空表示不做背压
+    BackpressureCounter m_backpressure;
+    // 上一次发送是否因背压被推迟：推迟期间攒下来的数据要尽快发出去
+    bool m_backpressured = false;
+    // 连续被背压挡回去的次数。计数万一因为丢批次卡在高位，
+    // 串口线程就会永久停发——超过上限必须强行放行一批，宁可让 GUI 卡一下。
+    int m_deferredCount = 0;
+    static constexpr int kMaxDeferredFlushes = 120; // ≈2 s（16 ms 一拍）
 };

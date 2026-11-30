@@ -15,9 +15,11 @@ Baud is a Windows serial-port host application for devices that send data with t
 - Real-time plot: dark and light themes (toggle at the top-right of the menu bar), real-time X axis (automatic Δt estimation) with always-visible buffer boundaries, legend, automatic Y range (until zoomed manually), wheel zoom on both axes, drag to pan, double-click to reset, pause and resume.
 - Export/import: **文件 → 导出数据** writes the session as CSV (`time_s,ch0,…` with `#` metadata), a Markdown table, or a compact Markdown table where runs of identical channel values collapse into `t_start_s`/`t_end_s` intervals; **文件 → 导入 CSV…** rebuilds the timeline and replays the waveform. Plot interaction help lives in **帮助 → 操作指南**.
 - Channel table: visibility, color, current value and min/max of recent samples. Channels can be renamed (double-click the channel cell) and assigned a **channel type** with a user-defined code table (e.g. `RUN = 6`), so hover labels and the current value read `RUN：6` instead of a bare number; see **视图 → 通道配置…**.
-- Measurement panel (left column, below the channel table): Δt between the A/B cursors plus per-channel min/max inside that interval.
+- Measurement panel (left column, below the channel table): Δt between the A/B cursors plus per-channel min/max/mean/median inside that interval.
 - Send panel: ASCII or HEX input with CR/LF/CRLF line endings.
-- Serial I/O and parsing run in a worker thread; the UI refreshes in batches.
+- Serial I/O and parsing run in a worker thread; the UI refreshes in batches. Port enumeration also runs off the GUI thread.
+- Self-healing serial link: no unbounded blocking calls on the UI path, a receive watchdog that reconnects when a port silently stops delivering bytes, and a rebuilt worker thread when a driver call hangs — a dead USB device no longer requires unplugging it or restarting the app.
+- Diagnostic log (**帮助 → 打开日志目录**): port open/close/error, watchdog actions and thread resets, rotated at 2 MB.
 - Ring buffer keeps up to 200,000 samples per channel.
 - Update check: **帮助 → 检查更新** queries GitHub Releases (also once per day at startup). Installed builds download the installer, verify its SHA256 and start it silently; portable builds open the release page.
 
@@ -83,10 +85,11 @@ Short TX to RX on a USB-TTL adapter, then send the following data from the send 
 ```text
 Baud.cpp / Baud.h / main.cpp    main window and entry point
 src/protocol/                   protocol types, JustFloat and FireWater parsers
-src/serial/                     serial worker thread and settings
+src/serial/                     serial worker thread, port enumeration and settings
 src/model/                      per-channel ring buffer
 src/ui/                         QCustomPlot waveform widget and theme
 src/update/                     GitHub Releases update check, download and installer launch
+src/util/                       diagnostic log (rotating file under %LOCALAPPDATA%\Baud\logs)
 qcustomplot/                    QCustomPlot 2.1.1 (GPLv3)
 LICENSES/                       Qt LGPL-3.0 license text
 ```
@@ -119,9 +122,11 @@ Baud 是一款 Windows 串口上位机，用于接收、解析并实时绘制采
   - **RawData**：原始字节流，按 ASCII 或 HEX 查看。
 - 实时波形：深色 / 浅色主题可切换（菜单栏右上角），X 轴为真实时间（自动估计 Δt）；“缓冲窗口(ms)”是数据保留时长，波形从右边界进入、到左边界移出，缩放到最宽时两条边界线正好贴住左右边缘；Y 轴刻度在右侧，图例在左上角；自动 Y 轴（手动缩放后关闭，双击恢复）、滚轮缩放 X/Y 轴、拖动、双击复位、暂停/恢复。
 - 通道面板：显示/隐藏、颜色、当前值、最近样本的最小/最大值。通道可双击“通道”列改名，也可指定**通道类型**并自定义码表（如 `RUN = 6`），命中码表时悬停标签与当前值显示 `RUN：6` 而非纯数值，配置入口见 **视图 → 通道配置…**。
-- 测量区间面板（左侧通道表下方）：显示 A/B 游标之间的 Δt，以及该区间内每个可见通道的最小/最大值。
+- 测量区间面板（左侧通道表下方）：显示 A/B 游标之间的 Δt，以及该区间内每个可见通道的最小 / 最大 / 平均 / 中位数。
 - 发送栏：ASCII / HEX 输入，支持 CR、LF、CRLF 行尾。
-- 串口收发与解析在独立线程中运行，界面按批次刷新。
+- 串口收发与解析在独立线程中运行，界面按批次刷新；串口枚举同样在后台线程完成，设备异常时界面不会卡顿。
+- 串口链路自愈：界面线程上不再有任何无超时的阻塞调用，接收看门狗会在端口“假活着”（长时间收不到任何字节）时自动重连，驱动调用卡死时直接重建工作线程——设备掉线后不必再拔 USB 或重启程序。
+- 诊断日志（**帮助 → 打开日志目录**）：记录串口打开 / 关闭 / 错误、看门狗动作与线程复位，超过 2 MB 自动轮转。
 - 每通道环形缓冲按“缓冲窗口(ms)”只保留最近 N ms 的数据（超出即丢弃，导出与测量同样只覆盖这一段），另有 200,000 个样本/通道的绝对上限兜底。
 - 数据导出 / 导入：**文件 → 导出数据** 支持 CSV（带 `#` 元数据注释的 `time_s,ch0,…` 宽表）、Markdown（逐点表格）与精简 Markdown（连续相同值合并成时间段，便于给 AI 阅读）；**文件 → 导入 CSV…** 按时间列重建时间轴并回放波形。波形区交互说明见 **帮助 → 操作指南**。
 - 检查更新：**帮助 → 检查更新** 查询 GitHub Releases（启动后每日也会自动检查一次）。安装版下载安装包、校验 SHA256 后静默启动安装程序；便携版打开发布页面。
@@ -188,10 +193,11 @@ msbuild Baud.slnx /p:Configuration=Release /p:Platform=x64 /m
 ```text
 Baud.cpp / Baud.h / main.cpp   主窗口与程序入口
 src/protocol/                  协议类型、JustFloat / FireWater 解析器
-src/serial/                    串口工作线程与参数
+src/serial/                    串口工作线程、串口枚举与参数
 src/model/                     通道环形缓冲
 src/ui/                        QCustomPlot 波形控件与主题
 src/update/                    GitHub Releases 更新检查、下载与安装器启动
+src/util/                      诊断日志（%LOCALAPPDATA%\Baud\logs 下轮转）
 qcustomplot/                   QCustomPlot 2.1.1（GPLv3）
 LICENSES/                      Qt LGPL-3.0 许可文本
 ```

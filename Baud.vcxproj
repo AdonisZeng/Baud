@@ -121,6 +121,7 @@ if exist "$(ProjectDir)LICENSES\LGPL-3.0.txt" copy /Y "$(ProjectDir)LICENSES\LGP
     <QtMoc Include="src\io\DataExporter.h"/>
     <QtMoc Include="src\io\CsvImporter.h"/>
     <QtMoc Include="src\serial\SerialWorker.h"/>
+    <QtMoc Include="src\serial\PortEnumerator.h"/>
     <QtMoc Include="src\ui\ChannelConfigDialog.h"/>
     <QtMoc Include="src\ui\ScopePlot.h"/>
     <QtMoc Include="src\update\UpdateChecker.h"/>
@@ -134,6 +135,7 @@ if exist "$(ProjectDir)LICENSES\LGPL-3.0.txt" copy /Y "$(ProjectDir)LICENSES\LGP
     <ClCompile Include="src\protocol\FireWaterParser.cpp"/>
     <ClCompile Include="src\protocol\ParserFactory.cpp"/>
     <ClCompile Include="src\serial\SerialWorker.cpp"/>
+    <ClCompile Include="src\serial\PortEnumerator.cpp"/>
     <ClCompile Include="src\serial\FrameTimestamper.cpp"/>
     <ClCompile Include="src\model\ChannelStore.cpp"/>
     <ClCompile Include="src\model\ChannelConfig.cpp"/>
@@ -143,6 +145,7 @@ if exist "$(ProjectDir)LICENSES\LGPL-3.0.txt" copy /Y "$(ProjectDir)LICENSES\LGP
     <ClCompile Include="src\update\UpdateChecker.cpp"/>
     <ClCompile Include="src\update\UpdateDialog.cpp"/>
     <ClInclude Include="src\Version.h"/>
+    <ClInclude Include="src\util\DiagLog.h"/>
     <ClInclude Include="src\model\ChannelConfig.h"/>
     <ClInclude Include="src\serial\FrameTimestamper.h"/>
     <ClInclude Include="src\ui\TimeFormat.h"/>

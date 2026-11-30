@@ -6,6 +6,7 @@
 #include "io/DataExporter.h"
 #include "io/CsvImporter.h"
 #include "serial/SerialWorker.h"
+#include "serial/PortEnumerator.h"
 #include "ui/ChannelConfigDialog.h"
 #include "ui/ScopePlot.h"
 #include "ui/Theme.h"
@@ -13,6 +14,7 @@
 #include "ui/ValueFormat.h"
 #include "update/UpdateChecker.h"
 #include "update/UpdateDialog.h"
+#include "util/DiagLog.h"
 
 #include <QApplication>
 
@@ -21,6 +23,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -54,6 +57,7 @@
 #include <QTextCursor>
 #include <QThread>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -138,6 +142,13 @@ QString userGuideHtml()
 <li>菜单栏右上角按钮切换深色 / 浅色主题，选择会被记住。</li>
 <li>“缓冲窗口(ms)”同时决定可回看的数据长度；200000 点 / 通道是极端采样率下的绝对上限。</li>
 </ul>
+
+<h3>串口卡住 / 掉线时</h3>
+<ul>
+<li>程序会自动处理大多数链路异常，通常不需要拔 USB：断开超时会强制复位串口线程；端口打开但长时间收不到数据时，接收看门狗会自动重连一次。</li>
+<li>如果状态栏提示“正在尝试自动重连…”，等它重连即可；重连仍失败时点一次“刷新”再连接。</li>
+<li>仍然连不上时，<b>帮助 → 打开日志目录</b> 里会记录串口打开 / 关闭 / 错误、看门狗与线程复位的时间点，反馈问题时请附上 <code>baud.log</code>。</li>
+</ul>
 </body></html>)");
 }
 
@@ -206,10 +217,13 @@ Baud::Baud(QWidget *parent)
     : QMainWindow(parent)
 {
     ui.setupUi(this);
+    // 背压计数器必须在 setupSerialThread 之前就存在（worker 会共享它的所有权）
+    m_inflightBatches = std::make_shared<std::atomic<int>>(0);
     // 通道名称 / 类型 / 码表是持久化配置，先读回来再建界面
     m_channelConfig.load();
     buildUi();
     setupSerialThread();
+    setupPortThread();
     setupTimers();
     refreshPorts();
     updateConnectionUi();
@@ -219,6 +233,7 @@ Baud::Baud(QWidget *parent)
 Baud::~Baud()
 {
     stopSerialThread();
+    stopPortThread();
     stopIoThreads();
 }
 
@@ -284,6 +299,15 @@ void Baud::buildUi()
     QMenu *helpMenu = menuBar()->addMenu(QStringLiteral("帮助"));
     QAction *guideAction = helpMenu->addAction(QStringLiteral("操作指南"));
     connect(guideAction, &QAction::triggered, this, &Baud::showUserGuide);
+    QAction *logAction = helpMenu->addAction(QStringLiteral("打开日志目录"));
+    logAction->setToolTip(QStringLiteral(
+        "串口打开/关闭/错误、看门狗与线程复位都会记录在 baud.log，"
+        "反馈“串口卡住”问题时请附上该文件"));
+    connect(logAction, &QAction::triggered, this, []() {
+        const QString dir = QFileInfo(DiagLog::path()).absolutePath();
+        QDir().mkpath(dir);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+    });
     helpMenu->addSeparator();
     QAction *updateAction = helpMenu->addAction(QStringLiteral("检查更新"));
     connect(updateAction, &QAction::triggered, this, [this]() {
@@ -797,6 +821,8 @@ void Baud::setupSerialThread()
 {
     m_serialThread = new QThread(this);
     m_worker = new SerialWorker;
+    // 背压计数器必须在 moveToThread 之前设置（由 GUI 线程写、串口线程读）
+    m_worker->setBackpressureCounter(m_inflightBatches);
     m_worker->moveToThread(m_serialThread);
 
     connect(m_serialThread, &QThread::finished, m_worker, &QObject::deleteLater);
@@ -813,6 +839,44 @@ void Baud::setupSerialThread()
     connect(m_worker, &SerialWorker::timingUpdated, this, &Baud::onTimingUpdated);
 
     m_serialThread->start();
+}
+
+// 关掉并重建串口线程与 worker。
+// 场景：设备掉线后 QSerialPort::close() 可能在内核里挂住，整个 worker 线程
+// 就死在那一次调用上——之后所有排队的 openPort/closePort 永远不执行，
+// 用户看到的就是“串口再也用不了，只能拔 USB 换口”。
+// 这里放弃旧线程（泄漏一个 QThread 对象，绝不能让它随父对象析构），
+// 换一个干净线程继续，端口句柄由旧线程的 close 自己收尾。
+bool Baud::restartSerialThread(const QString &reason)
+{
+    DiagLog::write(QStringLiteral("重建串口线程：%1").arg(reason));
+
+    if (m_serialThread) {
+        m_serialThread->disconnect(this);
+        if (m_worker) {
+            // 旧 worker 的 framesReceived/errorOccurred 也不能再打到本对象：
+            // 否则复位期间到达的旧批次会把新会话的数据搅乱。
+            m_worker->disconnect(this);
+            // 不阻塞等待：这条调用可能正是卡住的那条
+            QMetaObject::invokeMethod(m_worker, "closePort", Qt::QueuedConnection);
+            m_worker = nullptr;
+        }
+        m_serialThread->quit();
+        // 给一点时间让正常情况下的线程退出；超时就放弃它
+        if (!m_serialThread->wait(500)) {
+            DiagLog::write(QStringLiteral("旧串口线程 500 ms 内未退出，已放弃（线程仍卡在驱动调用里）"));
+            m_serialThread->setParent(nullptr);
+        } else {
+            m_serialThread->deleteLater();
+        }
+        m_serialThread = nullptr;
+    }
+
+    // 旧线程可能仍在递增在途计数，重建前把它清零即可
+    m_inflightBatches->store(0, std::memory_order_relaxed);
+
+    setupSerialThread();
+    return true;
 }
 
 void Baud::setupTimers()
@@ -834,10 +898,18 @@ void Baud::setupTimers()
     m_portTimer->setInterval(2000);
     connect(m_portTimer, &QTimer::timeout, this, &Baud::onPortRefreshTimer);
 
+    // 接收看门狗：2 s 检查一次，端口打开但长时间没有任何字节时主动重连。
+    // 设备掉线后 Windows 不一定立刻报 errorOccurred，串口会“假活着”，
+    // 只能靠这条兜底把它拉回来。
+    m_watchdogTimer = new QTimer(this);
+    m_watchdogTimer->setInterval(2000);
+    connect(m_watchdogTimer, &QTimer::timeout, this, &Baud::onWatchdogTimer);
+
     m_renderTimer->start();
     m_uiTimer->start();
     m_rateTimer->start();
     m_portTimer->start();
+    m_watchdogTimer->start();
 
     if (UpdateChecker::shouldAutoCheck()) {
         QTimer::singleShot(8000, this, [this]() {
@@ -865,8 +937,53 @@ void Baud::checkForUpdates(bool automatic)
     m_updateDialog->startCheck(automatic);
 }
 
+void Baud::setupPortThread()
+{
+    m_portThread = new QThread(this);
+    m_portEnumerator = new PortEnumerator;
+    m_portEnumerator->moveToThread(m_portThread);
+    connect(m_portThread, &QThread::finished, m_portEnumerator, &QObject::deleteLater);
+    // 请求信号 → 枚举线程（队列连接，GUI 线程不阻塞）
+    connect(this, &Baud::portScanRequested, m_portEnumerator, &PortEnumerator::enumerate);
+    connect(m_portEnumerator, &PortEnumerator::enumerated,
+            this, &Baud::onPortsEnumerated);
+    m_portThread->start();
+}
+
+// QSerialPortInfo::availablePorts() 在 Windows 上走 SetupAPI/注册表，
+// 设备刚掉线、驱动状态异常时能阻塞几百毫秒到数秒。原来它在 GUI 线程里
+// 被 2 s 定时器和 onWorkerClosed 直接调用，故障瞬间界面就“卡一下”，
+// 现在统一改成后台线程枚举。
+void Baud::requestPortScan()
+{
+    if (!m_portEnumerator || !m_portThread || !m_portThread->isRunning())
+        return;
+    if (m_portScanPending)
+        return;
+
+    m_portScanPending = true;
+    emit portScanRequested();
+
+    // 兜底：枚举线程若因驱动异常卡在 SetupAPI 里，pending 标记会永远不复位，
+    // 之后所有刷新都被“已在扫描”挡掉，端口列表就再也不更新了。
+    QTimer::singleShot(3000, this, [this]() {
+        if (!m_portScanPending || m_shuttingDown)
+            return;
+        m_portScanPending = false;
+        DiagLog::write(QStringLiteral("串口枚举超过 3 s 未返回，放弃本次扫描"));
+    });
+}
+
 void Baud::refreshPorts()
 {
+    requestPortScan();
+}
+
+void Baud::onPortsEnumerated(const PortEntryList &ports)
+{
+    m_portScanPending = false;
+
+    // 连接/连接中或用户正展开下拉框时不刷新，避免打断选择
     if (m_connected || m_connecting)
         return;
     if (m_portCombo->view() && m_portCombo->view()->isVisible())
@@ -876,13 +993,12 @@ void Baud::refreshPorts()
     QSignalBlocker blocker(m_portCombo);
     m_portCombo->clear();
 
-    const QList<QSerialPortInfo> ports = QSerialPortInfo::availablePorts();
-    for (const QSerialPortInfo &info : ports) {
-        const QString description = info.description().trimmed();
-        const QString text = description.isEmpty()
-                                 ? info.portName()
-                                 : QStringLiteral("%1  ·  %2").arg(info.portName(), description);
-        m_portCombo->addItem(text, info.portName());
+    for (const PortEntry &entry : ports) {
+        const QString text = entry.description.isEmpty()
+                                 ? entry.portName
+                                 : QStringLiteral("%1  ·  %2")
+                                       .arg(entry.portName, entry.description);
+        m_portCombo->addItem(text, entry.portName);
     }
 
     if (m_portCombo->count() == 0)
@@ -987,6 +1103,20 @@ void Baud::onConnectClicked()
         // 不挡住的话断开后波形仍会“冒”出一截旧数据。
         m_acceptData = false;
         emit closePortRequested();
+        // 兜底：正常路径下 worker 会立刻发 closed；如果它卡在驱动调用里，
+        // 这里在 1.5 s 后强制重建线程，避免“断开后再也连不上”。
+        QTimer::singleShot(1500, this, [this]() {
+            if (m_shuttingDown || !m_connected)
+                return;
+            DiagLog::write(QStringLiteral("关闭端口超时，强制重建串口线程"));
+            m_acceptData = true;
+            m_connected = false;
+            m_connecting = false;
+            restartSerialThread(QStringLiteral("关闭端口超时"));
+            updateConnectionUi();
+            statusBar()->showMessage(QStringLiteral("串口已强制复位，可重新连接"), 5000);
+            refreshPorts();
+        });
         return;
     }
 
@@ -997,9 +1127,18 @@ void Baud::onConnectClicked()
         return;
     }
 
+    // 上一次的 worker 可能已经卡死：只要线程不在运行就重建
+    if (!m_serialThread || !m_serialThread->isRunning())
+        restartSerialThread(QStringLiteral("连接前发现串口线程未运行"));
+
     resetSession();
     m_connecting = true;
+    m_lastRxTimer.restart();
+    m_idleChecks = 0;
+    m_rxSinceOpen = false;
     updateConnectionUi();
+    DiagLog::write(QStringLiteral("请求打开串口：%1 @ %2")
+                       .arg(settings.portName, QString::number(settings.baudRate)));
     emit openPortRequested(settings, currentProtocol());
 }
 
@@ -1073,15 +1212,29 @@ void Baud::onWorkerOpened()
     m_acceptData = true;
     m_connected = true;
     m_connecting = false;
+    m_idleChecks = 0;
+    m_rxSinceOpen = false;
+    m_lastRxTimer.restart();
+    DiagLog::write(QStringLiteral("串口已打开：%1 @ %2")
+                       .arg(m_portCombo->currentData().toString(),
+                            m_baudCombo->currentText()));
     updateConnectionUi();
     statusBar()->showMessage(QStringLiteral("串口已打开"), 3000);
 }
 
 void Baud::onWorkerClosed()
 {
+    // 看门狗/强制复位会先重建线程再发 openPortRequested；
+    // 旧 worker 延迟到达的 closed 不能把新连接的状态又打回未连接。
+    if (m_connecting) {
+        m_acceptData = true;
+        return;
+    }
+
     m_acceptData = true;
     m_connected = false;
     m_connecting = false;
+    m_idleChecks = 0;
     const bool wasPaused = m_paused;
     m_paused = false;
     m_pauseButton->setChecked(false);
@@ -1106,10 +1259,68 @@ void Baud::onWorkerClosed()
     }
 }
 
+// 接收看门狗：端口打开、但连续若干秒一个字节都没收到时，认为链路已经僵死。
+// 设备掉线（尤其 USB 重新枚举失败）时 Windows 不一定立刻发 errorOccurred，
+// 串口会“假活着”：界面显示已连接，实际再也不来数据。
+// 这里做一次“软复位”——重建串口线程并重新打开端口，避免用户必须拔 USB。
+void Baud::onWatchdogTimer()
+{
+    if (!m_connected || m_connecting || m_shuttingDown)
+        return;
+    // 导出/导入期间本来就冻结接收，不能当成故障
+    if (m_exporting || m_importing || m_paused)
+        return;
+    // 本次打开后从未收到过任何数据：设备可能本来就不发，不能判定为僵死
+    if (!m_rxSinceOpen)
+        return;
+    if (!m_lastRxTimer.isValid())
+        m_lastRxTimer.restart();
+
+    // 5 s 无任何字节才报警：低采样率设备可能很久才发一帧
+    constexpr qint64 kIdleWarnMs = 5000;
+    if (m_lastRxTimer.elapsed() < kIdleWarnMs) {
+        m_idleChecks = 0;
+        return;
+    }
+
+    ++m_idleChecks;
+    if (m_idleChecks == 1) {
+        DiagLog::write(QStringLiteral("看门狗：%1 ms 未收到任何数据，准备重连")
+                           .arg(m_lastRxTimer.elapsed()));
+        statusBar()->showMessage(
+            QStringLiteral("串口长时间无数据，正在尝试自动重连…"), 0);
+        return;
+    }
+
+    // 第二次检查仍然没有数据：重建串口线程并重新打开端口
+    if (m_idleChecks >= 2) {
+        m_idleChecks = 0;
+        const SerialSettings settings = currentSettings();
+        const ProtocolMode mode = currentProtocol();
+        if (settings.portName.isEmpty()) {
+            m_lastRxTimer.restart();
+            return;
+        }
+
+        DiagLog::write(QStringLiteral("看门狗：主动重建串口线程并重连 %1")
+                           .arg(settings.portName));
+        m_acceptData = false;
+        restartSerialThread(QStringLiteral("接收看门狗超时"));
+        resetSession();
+        m_connecting = true;
+        m_connected = false;
+        m_rxSinceOpen = false;
+        updateConnectionUi();
+        emit openPortRequested(settings, mode);
+    }
+}
+
 void Baud::onWorkerError(const QString &message)
 {
     if (m_shuttingDown)
         return;
+
+    DiagLog::write(QStringLiteral("串口错误：%1").arg(message));
 
     if (m_connecting) {
         m_connecting = false;
@@ -1124,16 +1335,26 @@ void Baud::onWorkerError(const QString &message)
 
 void Baud::onRawBytesReceived(const QByteArray &bytes)
 {
+    // 背压在 GUI 侧收账：串口线程发一批就 +1，这里消费掉就 -1
+    if (m_inflightBatches->load(std::memory_order_relaxed) > 0)
+        m_inflightBatches->fetch_sub(1, std::memory_order_relaxed);
+
     if (!m_acceptData)
         return;
 
     m_rxBytes += bytes.size();
+    m_rxSinceOpen = true;
+    m_lastRxTimer.restart();
     if (currentProtocol() == ProtocolMode::RawData)
         appendRawData(bytes);
 }
 
 void Baud::onFramesReceived(const FrameBatch &frames)
 {
+    // 与 rawBytesReceived 共用同一个在途计数：一批帧或一批原始字节各算一个
+    if (m_inflightBatches->load(std::memory_order_relaxed) > 0)
+        m_inflightBatches->fetch_sub(1, std::memory_order_relaxed);
+
     if (!m_acceptData || frames.isEmpty())
         return;
 
@@ -1141,6 +1362,9 @@ void Baud::onFramesReceived(const FrameBatch &frames)
     // 导入期间丢弃串口帧，避免与导入帧混进同一份缓冲。
     if (m_exporting || m_importing)
         return;
+
+    m_lastRxTimer.restart();
+    m_rxSinceOpen = true;
 
     const FrameBatch accepted = m_store.appendFrames(frames);
     if (accepted.isEmpty())
@@ -1242,6 +1466,7 @@ void Baud::onRawModeChanged(int index)
 {
     Q_UNUSED(index);
     m_hexColumn = 0;
+    m_rawTextChars = 0;
     m_rawMonitor->clear();
 }
 
@@ -1819,6 +2044,23 @@ void Baud::appendRawData(const QByteArray &bytes)
     if (text.isEmpty())
         return;
 
+    // maximumBlockCount 只限制“段落数”，设备发不带换行的连续文本时整页
+    // 只有 1 个段落，会无限增长（每次 insertPlainText 都要重排整段，
+    // 代价随长度平方增长 → 典型的“跑一会儿就卡死”）。
+    // 这里再加一道字符总量上限：超限就丢掉最前面的一段。
+    constexpr qint64 kRawTextCharLimit = 2 * 1024 * 1024;
+    m_rawTextChars += text.size();
+    if (m_rawTextChars > kRawTextCharLimit) {
+        QTextCursor cursor(m_rawMonitor->document());
+        cursor.movePosition(QTextCursor::Start);
+        // 一次删掉约 1/4，避免每批数据都触发一次全文重排
+        cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor,
+                            static_cast<int>(m_rawTextChars - kRawTextCharLimit
+                                             + kRawTextCharLimit / 4));
+        cursor.removeSelectedText();
+        m_rawTextChars = m_rawMonitor->document()->characterCount();
+    }
+
     m_rawMonitor->moveCursor(QTextCursor::End);
     m_rawMonitor->insertPlainText(text);
 }
@@ -1838,6 +2080,7 @@ void Baud::resetSession()
     m_plotDirty = false;
     m_rawMonitor->clear();
     m_hexColumn = 0;
+    m_rawTextChars = 0;
 
     m_paused = false;
     m_pauseButton->setChecked(false);
@@ -1858,22 +2101,62 @@ void Baud::resetSession()
     updateStatus();
 }
 
+// 退出时的串口线程收尾。
+// 绝不能再用 BlockingQueuedConnection：设备掉线后 QSerialPort::close() 可能
+// 在内核里挂住，那条阻塞调用会让 GUI 线程永久停在关闭路径上（表现为
+// “整个界面卡死、只能杀进程”）。这里改成异步投递 + 有限等待，
+// 超时就放弃线程（泄漏一个 QThread 对象），宁可泄漏也不能挂死界面。
 void Baud::stopSerialThread()
 {
     if (!m_serialThread)
         return;
 
+    m_serialThread->disconnect(this);
+    if (m_worker) {
+        m_worker->disconnect(this);
+        QMetaObject::invokeMethod(m_worker, "closePort", Qt::QueuedConnection);
+        m_worker = nullptr;
+    }
+
     if (m_serialThread->isRunning()) {
-        if (m_worker)
-            QMetaObject::invokeMethod(m_worker, "closePort", Qt::BlockingQueuedConnection);
         m_serialThread->quit();
-        if (!m_serialThread->wait(3000)) {
+        if (!m_serialThread->wait(1000)) {
+            DiagLog::write(QStringLiteral("退出：串口线程 1000 ms 内未退出，已放弃"));
             // 线程仍未退出时不能让它随父对象析构（QThread 运行中被销毁会 qFatal），
             // 脱离父子关系，宁可泄漏也不崩。
             m_serialThread->setParent(nullptr);
+        } else {
+            m_serialThread->deleteLater();
         }
+    } else {
+        m_serialThread->deleteLater();
     }
-    m_worker = nullptr;
+    m_serialThread = nullptr;
+}
+
+// 串口枚举线程的收尾：与导入/导出线程同样的策略
+void Baud::stopPortThread()
+{
+    if (!m_portThread)
+        return;
+
+    m_portThread->disconnect(this);
+    if (m_portEnumerator) {
+        m_portEnumerator->disconnect(this);
+        m_portEnumerator = nullptr;
+    }
+    if (m_portThread->isRunning()) {
+        m_portThread->quit();
+        if (!m_portThread->wait(1000)) {
+            DiagLog::write(QStringLiteral("退出：串口枚举线程 1000 ms 内未退出，已放弃"));
+            m_portThread->setParent(nullptr);
+        } else {
+            m_portThread->deleteLater();
+        }
+    } else {
+        m_portThread->deleteLater();
+    }
+    m_portThread = nullptr;
 }
 
 // 导入/导出线程的收尾：quit + wait；等待超时说明线程仍卡在写盘/解析里，
@@ -1915,8 +2198,11 @@ void Baud::closeEvent(QCloseEvent *event)
         m_rateTimer->stop();
     if (m_portTimer)
         m_portTimer->stop();
+    if (m_watchdogTimer)
+        m_watchdogTimer->stop();
 
     stopSerialThread();
+    stopPortThread();
     stopIoThreads();
 
     // 解除波形控件对通道配置的引用：Baud 的成员比子控件先析构，
