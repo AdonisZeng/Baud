@@ -11,6 +11,7 @@ class QLabel;
 class QProgressBar;
 class QPushButton;
 class QTextBrowser;
+class QVBoxLayout;
 
 class UpdateDialog : public QDialog {
     Q_OBJECT
@@ -61,6 +62,8 @@ private:
     QPushButton *m_primaryButton = nullptr;
     QPushButton *m_secondaryButton = nullptr;
     QPushButton *m_pageButton = nullptr;
+    QVBoxLayout *m_layout = nullptr;
+    int m_tailStretch = -1;
     QString m_errorTitle;
     QString m_errorMessage;
 };

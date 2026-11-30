@@ -149,6 +149,9 @@ private:
     // 周期刷新时按上次统计耗时退避：区间覆盖整个 20 万点缓冲、64 个通道全可见时
     // 一次统计要 ~100 ms，固定 250 ms 节流会吃掉 40% 的 GUI 线程。
     void maybeUpdateMeasurement();
+    // 测量区间是否仍是默认的“整段缓冲”（A/B 为两条边界游标）。
+    // 是则统计可以低频刷新，否则必须保持 250 ms 节奏。
+    bool hasFixedMarkers() const;
     void setFollow(bool follow, bool autoY);
 
     bool isXBand(const QPoint &pos) const;

@@ -501,6 +501,9 @@ void ScopePlot::refresh()
     if (m_paused || m_latestSample < 0)
         return;
 
+    // 跟随状态下 A/B 默认就是缓冲左右两端，统计区间每帧都在变。
+    // 它仍然有意义（面板要显示整段缓冲的统计），但不必每 250 ms 重扫一遍，
+    // 具体节流交给 maybeUpdateMeasurement() 按区间类型与实测耗时决定。
     if (m_followLatest)
         applyWindow();
 
@@ -1285,12 +1288,25 @@ void ScopePlot::updateMeasurement()
 // 用户主动改 A/B、缩放、切换通道等操作仍走 updateMeasurement() 立即刷新。
 void ScopePlot::maybeUpdateMeasurement()
 {
-    const qint64 interval = std::max<qint64>(250, m_lastMeasureCostMs * 4);
+    // 默认区间（A/B 就是缓冲两端、随波形一起滑动）下统计结果每帧都在变，
+    // 但它只是“整段缓冲的概览”，没必要跟 16 ms 渲染同频。
+    // 给它一个更长的下限，避免 64 通道 × 20 万点这种最坏情况长期占住 GUI 线程。
+    const qint64 base = hasFixedMarkers() ? 250 : 600;
+    const qint64 interval = std::max<qint64>(base, m_lastMeasureCostMs * 4);
     if (!m_measureTimer.hasExpired(interval))
         return;
 
     updateMeasurement();
     m_measureTimer.restart();
+}
+
+// 用户是否介入过测量区间：默认状态就是 A=kStartMarkerId、B=kEndMarkerId
+// 这两条跟着缓冲区两端滑动的边界游标，此时区间恒等于整段缓冲，
+// 统计只是“整段概览”，可以低频刷新；一旦用户把 A 或 B 换成手动游标，
+// 区间就变成他关心的范围，必须保持 250 ms 的刷新节奏。
+bool ScopePlot::hasFixedMarkers() const
+{
+    return !(m_measureA == kStartMarkerId && m_measureB == kEndMarkerId);
 }
 
 void ScopePlot::setFollow(bool follow, bool autoY)

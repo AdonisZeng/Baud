@@ -53,6 +53,7 @@ void UpdateDialog::buildUi()
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->setContentsMargins(18, 16, 18, 14);
     layout->setSpacing(10);
+    m_layout = layout;
 
     m_headline = new QLabel(this);
     QFont headlineFont = m_headline->font();
@@ -65,8 +66,10 @@ void UpdateDialog::buildUi()
     m_detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     m_notes = new QTextBrowser(this);
-    m_notes->setMinimumHeight(180);
-    m_notes->setMaximumHeight(260);
+    // 说明区是对话框里唯一可伸缩的区域：只留一个下限，不再钉死上限，
+    // 这样窗口被拉高（或下载进度条隐藏后让出空间）时由它铺满，
+    // 不会在标题与按钮之间留下大片空白。
+    m_notes->setMinimumHeight(120);
     m_notes->setOpenExternalLinks(true);
     m_notes->setVisible(false);
 
@@ -94,8 +97,14 @@ void UpdateDialog::buildUi()
 
     layout->addWidget(m_headline);
     layout->addWidget(m_detail);
-    layout->addWidget(m_notes);
+    // 说明区用权重 1 吃掉全部富余高度；不在这里再插 addStretch()，
+    // 否则多余空间会被 stretch 占走，说明区反而停在 260 px 高，
+    // 下面留出一大块空白（即用户看到的“没铺满”）。
+    layout->addWidget(m_notes, 1);
+    // 没有更新说明的状态（检查中 / 已最新 / 下载中 / 失败）才让这个
+    // 弹簧吃富余高度，否则它会把说明区挤扁。
     layout->addStretch(1);
+    m_tailStretch = layout->count() - 1;
     layout->addWidget(m_progress);
     layout->addWidget(m_status);
     layout->addLayout(buttons);
@@ -152,6 +161,8 @@ void UpdateDialog::refreshUi()
     const bool hasNotes = m_state == State::Available && !m_release.body.trimmed().isEmpty();
 
     m_notes->setVisible(hasNotes);
+    // 说明区可见时由它吸收富余高度，尾部弹簧归零；反之弹簧接管空白。
+    m_layout->setStretch(m_tailStretch, hasNotes ? 0 : 1);
     m_progress->setVisible(m_state == State::Checking || m_state == State::Downloading);
     m_status->setVisible(m_state == State::Downloading && !m_status->text().isEmpty());
     m_primaryButton->setVisible(false);
@@ -223,10 +234,17 @@ void UpdateDialog::refreshUi()
 
     applyTheme();
 
-    const QSize targetSize = m_state == State::Available ? QSize(620, 480)
-                                                         : QSize(560, 260);
-    if (size() != targetSize)
-        resize(targetSize);
+    // 有更新说明时窗口保持 620×480 的默认尺寸（比原先更紧凑的状态框大），
+    // 说明区自己撑满富余高度；用户手动拉大后也不再被缩回去。
+    if (hasNotes) {
+        const QSize preferred(620, qMax(480, sizeHint().height()));
+        if (width() < preferred.width() || height() < preferred.height())
+            resize(qMax(width(), preferred.width()), qMax(height(), preferred.height()));
+    } else {
+        const QSize targetSize(560, 260);
+        if (size() != targetSize)
+            resize(targetSize);
+    }
 }
 
 void UpdateDialog::applyTheme()
