@@ -30,7 +30,8 @@ SerialWorker::~SerialWorker()
     closePortInternal(false);
 }
 
-void SerialWorker::openPort(const SerialSettings &settings, ProtocolMode mode)
+void SerialWorker::openPort(const SerialSettings &settings, ProtocolMode mode,
+                           double timeOrigin)
 {
     closePortInternal(true);
 
@@ -61,9 +62,12 @@ void SerialWorker::openPort(const SerialSettings &settings, ProtocolMode mode)
 
     m_open = true;
     m_flushTimer->start();
-    // 时钟从本次连接开始计时，帧时间戳即“连接后多少秒”
+    // 时钟从本次连接开始计时，帧时间戳 = 时间轴起点 + “连接后多少秒”。
+    // 起点由 GUI 侧按会话最后一帧给出：断开再连要接着上一次的时间轴走，
+    // 只有“清空”才把它归零，否则重连后波形会从 0 重新开始、
+    // 与缓冲里残留的旧数据时间轴重叠。
     m_clock.restart();
-    m_timestamper.reset();
+    m_timestamper.reset(timeOrigin);
     m_lastTimingReportTime = 0.0;
     m_timingReported = false;
     emit opened();

@@ -8,7 +8,7 @@
 #include "model/ChannelStore.h"
 #include "model/ChannelConfig.h"
 #include "io/DataExporter.h"
-#include "io/CsvImporter.h"
+#include "io/DataImporter.h"
 #include "ui/ValueFormat.h"
 
 #include <QCoreApplication>
@@ -423,14 +423,14 @@ int main(int argc, char **argv)
               "CSV 第二行是列名（time_s 开头）");
 
         // 导入回来比对
-        CsvImporter importer;
+        DataImporter importer;
         FrameBatch imported;
         bool importOk = false;
         qint64 importedRows = 0;
         int importedChannels = 0;
-        QObject::connect(&importer, &CsvImporter::framesParsed,
+        QObject::connect(&importer, &DataImporter::framesParsed,
                          [&imported](const FrameBatch &batch) { imported += batch; });
-        QObject::connect(&importer, &CsvImporter::imported,
+        QObject::connect(&importer, &DataImporter::imported,
                          [&](bool ok, const QString &, qint64 rows, int channels) {
                              importOk = ok;
                              importedRows = rows;
@@ -531,13 +531,13 @@ int main(int argc, char **argv)
             file.close();
         }
 
-        CsvImporter importer;
+        DataImporter importer;
         FrameBatch imported;
         bool importOk = false;
         int importedChannels = 0;
-        QObject::connect(&importer, &CsvImporter::framesParsed,
+        QObject::connect(&importer, &DataImporter::framesParsed,
                          [&imported](const FrameBatch &batch) { imported += batch; });
-        QObject::connect(&importer, &CsvImporter::imported,
+        QObject::connect(&importer, &DataImporter::imported,
                          [&](bool ok, const QString &, qint64, int channels) {
                              importOk = ok;
                              importedChannels = channels;
@@ -710,13 +710,13 @@ int main(int argc, char **argv)
         exporter.appendChunk(times, values);
         exporter.close();
 
-        CsvImporter importer;
+        DataImporter importer;
         FrameBatch imported;
         bool importOk = false;
         qint64 importedRows = 0;
-        QObject::connect(&importer, &CsvImporter::framesParsed,
+        QObject::connect(&importer, &DataImporter::framesParsed,
                          [&imported](const FrameBatch &batch) { imported += batch; });
-        QObject::connect(&importer, &CsvImporter::imported,
+        QObject::connect(&importer, &DataImporter::imported,
                          [&](bool ok, const QString &, qint64 rows, int) {
                              importOk = ok;
                              importedRows = rows;
@@ -755,10 +755,10 @@ int main(int argc, char **argv)
             file.close();
         }
 
-        CsvImporter importer;
+        DataImporter importer;
         bool importOk = true;
         QString message;
-        QObject::connect(&importer, &CsvImporter::imported,
+        QObject::connect(&importer, &DataImporter::imported,
                          [&](bool ok, const QString &text, qint64, int) {
                              importOk = ok;
                              message = text;
@@ -781,9 +781,9 @@ int main(int argc, char **argv)
             file.close();
         }
 
-        CsvImporter importer;
+        DataImporter importer;
         bool importOk = true;
-        QObject::connect(&importer, &CsvImporter::imported,
+        QObject::connect(&importer, &DataImporter::imported,
                          [&](bool ok, const QString &, qint64, int) { importOk = ok; });
         importer.importFile(path);
 
@@ -806,12 +806,12 @@ int main(int argc, char **argv)
             file.close();
         }
 
-        CsvImporter importer;
+        DataImporter importer;
         FrameBatch imported;
         bool importOk = false;
-        QObject::connect(&importer, &CsvImporter::framesParsed,
+        QObject::connect(&importer, &DataImporter::framesParsed,
                          [&imported](const FrameBatch &batch) { imported += batch; });
-        QObject::connect(&importer, &CsvImporter::imported,
+        QObject::connect(&importer, &DataImporter::imported,
                          [&](bool ok, const QString &, qint64, int) { importOk = ok; });
         importer.importFile(path);
 
@@ -836,9 +836,9 @@ int main(int argc, char **argv)
         exporter.appendChunk(times, values);
         exporter.close();
 
-        CsvImporter importer;
+        DataImporter importer;
         FrameBatch imported;
-        QObject::connect(&importer, &CsvImporter::framesParsed,
+        QObject::connect(&importer, &DataImporter::framesParsed,
                          [&imported](const FrameBatch &batch) { imported += batch; });
         importer.importFile(path);
 
@@ -950,6 +950,203 @@ int main(int argc, char **argv)
         settings.remove(QStringLiteral("channels/config"));
         settings.sync();
         QFile::remove(QDir::tempPath() + "/BaudSelfTest/BaudSelfTest.ini");
+    }
+
+    // ---- 12. Markdown / 精简 Markdown 导入（问题 4）----
+    // 导出侧写的是 | time_s | ch0 | … | 与 | t_start_s | t_end_s | … |，
+    // 导入侧必须按内容识别格式并还原出同样的数据，否则往返会“导入成功但波形空”。
+    {
+        const int channelCount = 2;
+        const int rowCount = 4;
+        QVector<double> times;
+        QVector<double> values;
+        for (int row = 0; row < rowCount; ++row) {
+            times.append(0.001 * (row + 1));
+            for (int channel = 0; channel < channelCount; ++channel)
+                values.append(row * 10.0 + channel);
+        }
+
+        const auto exportAndImport = [&](DataExporter::Format format, bool compact,
+                                         const QString &path) {
+            QFile::remove(path);
+            DataExporter exporter;
+            bool exportOk = false;
+            QObject::connect(&exporter, &DataExporter::finished,
+                             [&exportOk](bool ok, const QString &) { exportOk = ok; });
+            exporter.open(path, QStringLiteral("# Baud 数据导出\n"), channelCount,
+                          static_cast<int>(format));
+            exporter.appendChunk(times, values);
+            exporter.close();
+            check(exportOk, QStringLiteral("%1 导出成功")
+                                .arg(compact ? QStringLiteral("精简 Markdown")
+                                             : (format == DataExporter::Format::Markdown
+                                                    ? QStringLiteral("Markdown")
+                                                    : QStringLiteral("CSV"))));
+
+            const DataImporter::Format detected = DataImporter::detectFormat(path);
+            check(detected == (compact ? DataImporter::Format::CompactMarkdown
+                                       : (format == DataExporter::Format::Markdown
+                                              ? DataImporter::Format::Markdown
+                                              : DataImporter::Format::Csv)),
+                  QStringLiteral("%1：格式按内容识别正确")
+                      .arg(compact ? QStringLiteral("精简 Markdown")
+                                   : (format == DataExporter::Format::Markdown
+                                          ? QStringLiteral("Markdown")
+                                          : QStringLiteral("CSV"))));
+
+            DataImporter importer;
+            FrameBatch imported;
+            bool importOk = false;
+            int importedChannels = 0;
+            qint64 importedRows = 0;
+            QObject::connect(&importer, &DataImporter::framesParsed,
+                             [&imported](const FrameBatch &batch) { imported += batch; });
+            QObject::connect(&importer, &DataImporter::imported,
+                             [&](bool ok, const QString &, qint64 rows, int channels) {
+                                 importOk = ok;
+                                 importedRows = rows;
+                                 importedChannels = channels;
+                             });
+            importer.importFile(path);
+
+            check(importOk, QStringLiteral("%1：导入成功")
+                                .arg(compact ? QStringLiteral("精简 Markdown")
+                                             : QStringLiteral("Markdown")));
+            check(importedChannels == channelCount,
+                  QStringLiteral("%1：通道数正确（%2）")
+                      .arg(compact ? QStringLiteral("精简 Markdown")
+                                   : QStringLiteral("Markdown"))
+                      .arg(importedChannels));
+            check(importedRows == qint64(rowCount),
+                  QStringLiteral("%1：行数正确（%2）")
+                      .arg(compact ? QStringLiteral("精简 Markdown")
+                                   : QStringLiteral("Markdown"))
+                      .arg(importedRows));
+
+            // 逐点 Markdown 必须与原数据完全一致
+            bool valuesMatch = !compact && imported.size() == rowCount;
+            for (int row = 0; row < imported.size() && valuesMatch; ++row) {
+                if (std::fabs(imported.at(row).t - times.at(row)) > 1e-6)
+                    valuesMatch = false;
+                for (int channel = 0; channel < channelCount && valuesMatch; ++channel) {
+                    if (std::fabs(imported.at(row).values.at(channel)
+                                  - values.at(row * channelCount + channel)) > 1e-6)
+                        valuesMatch = false;
+                }
+            }
+            if (!compact)
+                check(valuesMatch, "Markdown 往返后时间戳与通道值一致");
+
+            // 精简 Markdown：每段展开成“起点 + 终点”两个采样点，值保持不变。
+            // 这里的测试数据每个采样都变，所以每段只覆盖一个采样点，
+            // 展开后应当与“逐点导入”完全一致。
+            if (compact) {
+                bool stairOk = imported.size() == rowCount;
+                for (int row = 0; row < rowCount && stairOk; ++row) {
+                    if (std::fabs(imported.at(row).t - times.at(row)) > 1e-6)
+                        stairOk = false;
+                    for (int channel = 0; channel < channelCount && stairOk; ++channel) {
+                        if (std::fabs(imported.at(row).values.at(channel)
+                                      - values.at(row * channelCount + channel)) > 1e-6)
+                            stairOk = false;
+                    }
+                }
+                bool monotonic = true;
+                for (int i = 1; i < imported.size(); ++i) {
+                    if (imported.at(i).t <= imported.at(i - 1).t)
+                        monotonic = false;
+                }
+                check(stairOk, "精简 Markdown：时间段端点还原正确");
+                check(monotonic, "精简 Markdown：展开后时间戳严格递增");
+            }
+
+            QFile::remove(path);
+        };
+
+        exportAndImport(DataExporter::Format::Csv, false,
+                        QDir::tempPath() + "/baud_import_roundtrip.csv");
+        exportAndImport(DataExporter::Format::Markdown, false,
+                        QDir::tempPath() + "/baud_import_roundtrip.md");
+        exportAndImport(DataExporter::Format::CompactMarkdown, true,
+                        QDir::tempPath() + "/baud_import_roundtrip_compact.md");
+    }
+
+    // ---- 13. 重连后时间轴续接（问题 6）----
+    // 断开再打开串口时，时间戳必须接着上一次的末尾往后走，
+    // 否则新数据会与缓冲里的旧数据时间轴重叠，波形看起来“重来一遍”。
+    {
+        FrameTimestamper stamper;
+        double prevLast = -1.0;
+        bool monotonic = true;
+        double now = 0.0;
+        for (int batch = 0; batch < 50; ++batch) {
+            now += 0.016;
+            feed(stamper, now, 16, prevLast, monotonic);
+        }
+        const double sessionEnd = prevLast;
+        check(sessionEnd > 0.5,
+              QStringLiteral("重连用例：第一段会话末帧时刻 %1 s").arg(sessionEnd, 0, 'f', 3));
+
+        // 模拟“断开再连”：GUI 侧把当前会话最后一帧的时刻作为时间轴起点传下去
+        stamper.reset(sessionEnd);
+        double reconnectPrev = prevLast;
+        now = 0.0;
+        for (int batch = 0; batch < 50; ++batch) {
+            now += 0.016;
+            feed(stamper, now, 16, reconnectPrev, monotonic);
+        }
+        check(monotonic, "重连用例：跨重连时间戳仍然严格递增");
+        check(reconnectPrev > sessionEnd,
+              QStringLiteral("重连用例：新数据接在旧数据之后（%1 > %2）")
+                  .arg(reconnectPrev, 0, 'f', 3)
+                  .arg(sessionEnd, 0, 'f', 3));
+
+        // 清空后再连：起点归零，时间轴从头开始
+        stamper.reset();
+        double cleared = -1.0;
+        bool clearedMonotonic = true;
+        now = 0.0;
+        for (int batch = 0; batch < 10; ++batch) {
+            now += 0.016;
+            feed(stamper, now, 16, cleared, clearedMonotonic);
+        }
+        check(clearedMonotonic && cleared < sessionEnd,
+              QStringLiteral("清空用例：时间轴从头开始（末帧 %1 s）").arg(cleared, 0, 'f', 3));
+    }
+
+    // ---- 6d. 缓冲窗口的容量上限与时间窗口的关系（问题 1 / 5）----
+    // 窗口时长超过“200000 点对应的时长”时，能回看的仍然只有容量内的数据；
+    // 这正是波形在超长窗口下被挤到右侧、放大后“看起来消失”的根因。
+    // 取 10 kHz：200000 点只有 20 s，而窗口设成 99.999 s，容量先于窗口生效。
+    {
+        ChannelStore store;
+        store.setRetentionSeconds(99.999);   // 窗口远大于容量
+        const int channelCount = 1;
+        const double period = 0.0001;
+        const qint64 total = ChannelStore::kCapacity + 5000;
+        for (qint64 i = 0; i < total; ++i) {
+            Frame frame;
+            frame.t = double(i) * period;
+            frame.values << double(i);
+            FrameBatch batch;
+            batch.append(frame);
+            store.appendFrames(batch);
+        }
+
+        const qint64 retained = store.sampleCount() - store.firstStoredIndex();
+        check(retained == ChannelStore::kCapacity,
+              QStringLiteral("超长窗口：回看长度受容量上限约束（%1 / 上限 %2）")
+                  .arg(retained)
+                  .arg(ChannelStore::kCapacity));
+
+        const double span = store.timeAt(store.sampleCount() - 1)
+                            - store.timeAt(store.firstStoredIndex());
+        check(span < 99.999 - 1e-6,
+              QStringLiteral("超长窗口：实际可回看时长 %1 s 小于设置的 99.999 s")
+                  .arg(span, 0, 'f', 3));
+        check(std::fabs(span - (ChannelStore::kCapacity - 1) * period) < 0.01,
+              QStringLiteral("超长窗口：实际时长 = 容量对应的时长（%1 s）")
+                  .arg((ChannelStore::kCapacity - 1) * period, 0, 'f', 3));
     }
 
     g_log.write(QStringLiteral("%1\n")

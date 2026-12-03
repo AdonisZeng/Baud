@@ -62,7 +62,7 @@
     <QtMoc Include="src\io\DataExporter.h">
       <Filter>IO</Filter>
     </QtMoc>
-    <QtMoc Include="src\io\CsvImporter.h">
+    <QtMoc Include="src\io\DataImporter.h">
       <Filter>IO</Filter>
     </QtMoc>
     <QtMoc Include="src\serial\SerialWorker.h">
@@ -75,6 +75,9 @@
       <Filter>UI</Filter>
     </QtMoc>
     <QtMoc Include="src\ui\ScopePlot.h">
+      <Filter>UI</Filter>
+    </QtMoc>
+    <QtMoc Include="src\ui\Settings.h">
       <Filter>UI</Filter>
     </QtMoc>
     <QtMoc Include="src\update\UpdateChecker.h">
@@ -95,7 +98,7 @@
     <ClCompile Include="src\io\DataExporter.cpp">
       <Filter>IO</Filter>
     </ClCompile>
-    <ClCompile Include="src\io\CsvImporter.cpp">
+    <ClCompile Include="src\io\DataImporter.cpp">
       <Filter>IO</Filter>
     </ClCompile>
     <ClCompile Include="src\protocol\JustFloatParser.cpp">
@@ -129,6 +132,9 @@
       <Filter>UI</Filter>
     </ClCompile>
     <ClCompile Include="src\ui\ScopePlot.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ui\Settings.cpp">
       <Filter>UI</Filter>
     </ClCompile>
     <ClCompile Include="src\update\UpdateChecker.cpp">

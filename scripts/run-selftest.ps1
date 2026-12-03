@@ -35,7 +35,7 @@ New-Item -ItemType Directory -Path $buildDir | Out-Null
 
 # moc 生成 Q_OBJECT 类的元对象代码
 $moc = Join-Path $QtPath 'bin\moc.exe'
-foreach ($header in @('src\io\DataExporter.h', 'src\io\CsvImporter.h')) {
+foreach ($header in @('src\io\DataExporter.h', 'src\io\DataImporter.h')) {
     $name = [System.IO.Path]::GetFileNameWithoutExtension($header)
     & $moc (Join-Path $repoRoot $header) -o (Join-Path $buildDir "moc_$name.cpp")
     if ($LASTEXITCODE -ne 0) {
@@ -51,11 +51,11 @@ $sources = @(
     'src\protocol\JustFloatParser.cpp',
     'src\protocol\FireWaterParser.cpp',
     'src\io\DataExporter.cpp',
-    'src\io\CsvImporter.cpp'
+    'src\io\DataImporter.cpp'
 ) | ForEach-Object { Join-Path $repoRoot $_ }
 
 $sources += (Join-Path $buildDir 'moc_DataExporter.cpp')
-$sources += (Join-Path $buildDir 'moc_CsvImporter.cpp')
+$sources += (Join-Path $buildDir 'moc_DataImporter.cpp')
 
 $exePath = Join-Path $buildDir 'BaudSelfTest.exe'
 $batPath = Join-Path $buildDir 'build.bat'

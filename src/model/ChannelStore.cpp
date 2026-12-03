@@ -84,6 +84,18 @@ void ChannelStore::clear()
     m_times.clear();
 }
 
+void ChannelStore::unlockChannelCount()
+{
+    m_matchingChannelFrames = 0;
+}
+
+double ChannelStore::lastTime() const
+{
+    if (m_sampleCount <= 0 || m_times.isEmpty())
+        return std::numeric_limits<double>::quiet_NaN();
+    return rawTime(m_sampleCount - 1);
+}
+
 int ChannelStore::channelCount() const
 {
     return m_channelCount;

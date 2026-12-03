@@ -14,6 +14,7 @@
 #include <QMainWindow>
 
 #include <QElapsedTimer>
+#include <QList>
 
 #include <atomic>
 #include <memory>
@@ -30,7 +31,7 @@ class QStackedWidget;
 class QTableWidget;
 class QThread;
 class QTimer;
-class CsvImporter;
+class DataImporter;
 class ScopePlot;
 class SerialWorker;
 class UpdateChecker;
@@ -44,7 +45,9 @@ public:
     ~Baud() override;
 
 signals:
-    void openPortRequested(const SerialSettings &settings, ProtocolMode mode);
+    // timeOrigin：本次连接的时间轴起点（秒）。断开再连要接着上一次的时间轴走，
+    // 波形不能从 0 重新开始（只有“清空”才会归零）。
+    void openPortRequested(const SerialSettings &settings, ProtocolMode mode, double timeOrigin);
     void closePortRequested();
     void protocolChangeRequested(ProtocolMode mode);
     void writeRequested(const QByteArray &bytes);
@@ -75,7 +78,8 @@ private slots:
     void onSendClicked();
     void onRawModeChanged(int index);
     void onSendModeChanged(int index);
-    void onImportCsv();
+    // 导入：format 为 DataImporter::Format 的整数值（-1 表示按内容自动识别）
+    void onImportData(int format);
     void onExportNeedMore();
     void onExportFinished(bool ok, const QString &message);
     void onImportFrames(const FrameBatch &frames);
@@ -110,11 +114,22 @@ private:
     QString channelTypeTooltip(int channel) const;
     void updateThemeButton();
     void showUserGuide();
-    void startExport(DataExporter::Format format);
+    // saveAs=false：直接存到设置里的默认目录（文件名自动带时间戳）
+    // saveAs=true ：弹出文件对话框，并记住这次选的目录（与默认目录分开）
+    void startExport(DataExporter::Format format, bool saveAs);
+    // “保存”用的落盘路径：默认导出目录 + 自动文件名
+    QString autoExportPath(DataExporter::Format format) const;
+    // 设置对话框（导出默认保存路径）
+    void showSettingsDialog();
     // 导出/导入线程的收尾：超时则脱离父子关系（运行中的 QThread 不能析构）
     bool stopIoThread(QThread *&thread);
     void abortExport(const QString &message);
     void appendRawData(const QByteArray &bytes);
+    // 下一次打开串口的时间轴起点（秒）：取当前会话最后一帧的时刻，
+    // 让断开重连后的新数据接着上一次的波形往后排。
+    double sessionTimeOrigin() const;
+    // 重新打开串口前调用：保留波形，只复位会话级状态（暂停、速率统计）
+    void continueSession();
     void resetSession();
     void stopSerialThread();
     void stopPortThread();
@@ -148,6 +163,7 @@ private:
     QLabel *m_measureDelta = nullptr;
     QTableWidget *m_measureTable = nullptr;
     QPushButton *m_themeButton = nullptr;
+    QPushButton *m_settingsButton = nullptr;
 
     QComboBox *m_portCombo = nullptr;
     QComboBox *m_baudCombo = nullptr;
@@ -163,10 +179,9 @@ private:
     QPushButton *m_clearButton = nullptr;
 
     // 导入/导出期间要禁用的菜单项
-    QAction *m_exportCsvAction = nullptr;
-    QAction *m_exportMarkdownAction = nullptr;
-    QAction *m_exportCompactAction = nullptr;
-    QAction *m_importAction = nullptr;
+    // 导入/导出相关的全部菜单项（导出三种格式 × 保存/另存为，导入三种格式），
+    // 这些操作进行期间统一禁用，避免同时跑两个或把导出区间清掉。
+    QList<QAction *> m_ioActions;
 
     QTableWidget *m_channelTable = nullptr;
     QPushButton *m_channelConfigButton = nullptr;
@@ -199,7 +214,7 @@ private:
     QThread *m_exportThread = nullptr;
     DataExporter *m_exporter = nullptr;
     QThread *m_importThread = nullptr;
-    CsvImporter *m_importer = nullptr;
+    DataImporter *m_importer = nullptr;
     qint64 m_exportFrom = 0;
     qint64 m_exportTo = 0;
     qint64 m_exportCursor = 0;

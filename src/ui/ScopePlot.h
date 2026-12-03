@@ -52,10 +52,16 @@ class ScopePlot : public QCustomPlot {
 public:
     explicit ScopePlot(QWidget *parent = nullptr);
 
-    // 视图窗口长度（毫秒）
+    // 缓冲窗口长度（毫秒）。它同时是“数据保留时长”与“可回看范围”。
+    //
+    // 上限取 10 分钟：窗口本身几乎不占内存（ChannelStore 固定按 200000 点/通道
+    // 分配环形缓冲），但它决定“最多能往回看多久”。真正卡住回看长度的是点数：
+    // 200000 点/通道在 1 kHz 下只有 200 s、在 10 kHz 下只有 20 s，因此
+    // 超过点数上限后窗口再大也看不到更早的数据——这种情况下
+    // bufferRange() 会把窗口左界收在真实数据起点上，不再留一片空白。
     static constexpr qint64 kMinViewSpanMs = 10;
     static constexpr qint64 kMaxViewSpanMs = 600000;
-    static constexpr qint64 kDefaultViewSpanMs = 5000;
+    static constexpr qint64 kDefaultViewSpanMs = 25000;
 
     void setChannelCount(int count);
     void appendFrames(const FrameBatch &frames, qint64 firstSampleIndex);

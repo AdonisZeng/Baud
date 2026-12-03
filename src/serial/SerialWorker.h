@@ -37,8 +37,16 @@ public:
         m_backpressure = counter;
     }
 
+    // 本次打开端口时的时间轴起点（秒）。
+    // “断开再连”要继续上一次的时间轴（波形不能从头再来），所以起点由 GUI 侧
+    // 按当前会话的最后一帧时刻给出（见 SerialWorker::openPort）；只有清空窗口
+    // 才会把它重置回 0。必须在 moveToThread/start 之前设置。
+
+
 public slots:
-    void openPort(const SerialSettings &settings, ProtocolMode mode);
+    // timeOrigin 是时间轴起点（秒）：重新连接时由 GUI 侧传当前会话的最后一帧时刻，
+    // 新数据接着上一次的时间轴往后排；只有“清空”才会把它归零。
+    void openPort(const SerialSettings &settings, ProtocolMode mode, double timeOrigin);
     void closePort();
     void changeProtocol(ProtocolMode mode);
     void writeBytes(const QByteArray &bytes);

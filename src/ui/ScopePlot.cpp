@@ -564,7 +564,15 @@ void ScopePlot::applyWindow()
 }
 
 // 缓冲区两端（左界/右界游标与缩放、平移的硬边界都用它）：
-// 限制模式 = [最新时刻 - 缓冲时长, 最新时刻]；无限制模式 = 已加载数据的首尾。
+// 限制模式 = [max(最新时刻 - 缓冲时长, 实际最早已存样本), 最新时刻]，
+// 无限制模式 = 已加载数据的首尾。
+//
+// 为什么要并上“实际最早已存样本”：缓冲窗口同时受 200000 点/通道的容量上限约束。
+// 把窗口设成远大于容量对应的时长（例如 1 kHz 下设 99 s）时，环形缓冲里根本没有
+// 那么长的数据，若仍按“最新时刻 - 缓冲时长”取左界，X 轴左半部分会是纯空白，
+// 波形被挤到右侧一小条；此时滚轮缩放只要落在这片空白里，数据就会整段移出视口，
+// 看起来就成了“波形消失”。按实际存在的数据取左界后，缩放到最宽就是整段数据，
+// 既不会留白，也不会一放大就跑到画面外。
 void ScopePlot::bufferRange(double &lower, double &upper) const
 {
     const double span = static_cast<double>(m_viewSpan) / 1000.0;
@@ -575,17 +583,36 @@ void ScopePlot::bufferRange(double &lower, double &upper) const
     }
 
     upper = std::isfinite(m_latestTime) ? m_latestTime : 0.0;
-    if (!m_bufferUnlimited) {
-        lower = upper - span;
-        return;
-    }
 
-    lower = upper;
+    // 实际最早可显示的样本：优先取环形缓冲的第一条有效样本，
+    // 没有 store（或 store 里还没数据）时退回到曲线自己的第一个点。
+    double earliest = std::numeric_limits<double>::quiet_NaN();
     if (m_store && m_store->sampleCount() > 0) {
         const double first = m_store->timeAt(m_store->firstStoredIndex());
-        if (std::isfinite(first) && first < lower)
-            lower = first;
+        if (std::isfinite(first))
+            earliest = first;
     }
+    if (!std::isfinite(earliest)) {
+        for (const QCPGraph *graph : m_graphs) {
+            if (graph->data()->size() <= 0)
+                continue;
+            const double first = graph->data()->constBegin()->key;
+            if (std::isfinite(first) && (!std::isfinite(earliest) || first < earliest))
+                earliest = first;
+        }
+    }
+
+    lower = upper - span;
+    if (m_bufferUnlimited) {
+        // 无限制（CSV 导入）：整份文件都要能回看
+        if (std::isfinite(earliest))
+            lower = earliest;
+    } else if (std::isfinite(earliest) && earliest > lower) {
+        // 容量上限先于窗口长度生效时，窗口左界收在真实数据起点上，
+        // 否则左侧会留一片永远没有数据的空白，波形被挤成右侧一小条
+        lower = earliest;
+    }
+
     if (!(upper > lower))
         lower = upper - span;
 }
@@ -1444,9 +1471,15 @@ void ScopePlot::wheelEvent(QWheelEvent *event)
 
     const double steps = event->angleDelta().y() / 120.0;
     if (!qFuzzyIsNull(steps)) {
-        // 已经显示整个缓冲窗口时，继续缩小 X 只会误关“跟随最新”却看不到变化
-        const double maxWidth = static_cast<double>(m_viewSpan) / 1000.0;
-        const bool xAtMaxWidth = m_followLatest && !m_bufferUnlimited
+        // 已经显示整个缓冲窗口时，继续缩小 X 只会误关“跟随最新”却看不到变化。
+        // 宽度上限取 bufferRange()：容量上限（200000 点）先于窗口长度生效时，
+        // 真实可显示范围比“缓冲窗口(ms)”短，按 m_viewSpan 判断会永远为假，
+        // 于是“缩小 X”反复把跟随关掉却看不到任何变化。
+        double lowerBound = 0.0;
+        double upperBound = 0.0;
+        bufferRange(lowerBound, upperBound);
+        const double maxWidth = upperBound - lowerBound;
+        const bool xAtMaxWidth = m_followLatest && maxWidth > 0.0
                                  && xAxis->range().size() >= maxWidth - 1e-9;
 
         const double factor = std::pow(0.85, steps);

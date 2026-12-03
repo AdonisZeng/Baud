@@ -4,10 +4,11 @@
 #include "Baud.h"
 
 #include "io/DataExporter.h"
-#include "io/CsvImporter.h"
+#include "io/DataImporter.h"
 #include "serial/SerialWorker.h"
 #include "serial/PortEnumerator.h"
 #include "ui/ChannelConfigDialog.h"
+#include "ui/Settings.h"
 #include "ui/ScopePlot.h"
 #include "ui/Theme.h"
 #include "ui/TimeFormat.h"
@@ -26,7 +27,9 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFont>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -44,6 +47,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QSettings>
 #include <QSerialPortInfo>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -130,17 +134,17 @@ QString userGuideHtml()
 
 <h3>导入与导出</h3>
 <ul>
-<li><b>文件 → 导出数据 → CSV</b>：宽表 <code>time_s,ch0,…</code>，带 # 注释元数据，Excel / pandas 可直接打开。</li>
-<li><b>Markdown</b>：同样的逐点数据写成 Markdown 表格，便于粘贴到文档或对话里。</li>
-<li><b>精简 Markdown</b>：连续不变的采样合并成时间段（<code>t_start_s</code> / <code>t_end_s</code> / 各通道值），文件更小，也便于给 AI 阅读。</li>
-<li><b>文件 → 导入 CSV</b>：按时间列重建时间轴并回放波形。导入不受“缓冲窗口(ms)”限制，但每个通道最多保留 200000 个采样点，超出部分会被覆盖。</li>
+<li><b>文件 → 导出数据</b> 下先选数据类型：<b>CSV</b>（宽表 <code>time_s,ch0,…</code>，带 # 注释元数据，Excel / pandas 可直接打开）、<b>Markdown</b>（逐点表格，便于粘贴到文档或对话里）、<b>精简 Markdown</b>（连续不变的采样合并成时间段 <code>t_start_s</code> / <code>t_end_s</code>，文件更小，便于给 AI 阅读）。</li>
+<li>鼠标停在数据类型上，右侧还有两个选项：<b>保存</b> 直接写进「文件 → 设置…」里配置的默认保存路径，文件名自动带时间戳；<b>另存为</b> 每次手动选位置，并记住上一次另存为的目录（不会改动默认路径）。</li>
+<li><b>文件 → 导入数据</b> 支持 CSV、Markdown 与精简 Markdown：格式按文件内容自动识别，按时间列重建时间轴并回放波形。导入不受“缓冲窗口(ms)”限制，但每个通道最多保留 200000 个采样点，超出部分会被覆盖。</li>
 <li>导出期间冻结接收、导入期间丢弃串口帧，避免环形缓冲被覆盖或两份数据混在一起。</li>
 </ul>
 
 <h3>显示</h3>
 <ul>
-<li>菜单栏右上角按钮切换深色 / 浅色主题，选择会被记住。</li>
-<li>“缓冲窗口(ms)”同时决定可回看的数据长度；200000 点 / 通道是极端采样率下的绝对上限。</li>
+<li>菜单栏右上角按钮切换深色 / 浅色主题，选择会被记住；“设置…”用于配置导出文件的默认保存路径。</li>
+<li>“缓冲窗口(ms)”同时决定可回看的数据长度，默认 25 s，可设 10 ms ~ 600 s（10 分钟），设置会被记住；200000 点 / 通道是绝对上限，采样率较高时窗口设得再大也看不到更早的数据。</li>
+<li>断开串口再重新打开，波形会接着上一次继续画（时间轴接着往后走）；只有点“清空”才会把波形全部清掉。</li>
 </ul>
 
 <h3>串口卡住 / 掉线时</h3>
@@ -254,28 +258,77 @@ void Baud::buildUi()
     ui.mainToolBar->hide();
 
     QMenu *fileMenu = menuBar()->addMenu(QStringLiteral("文件"));
+
+    // 导出数据分两级：先选数据类型（CSV / Markdown / 精简 Markdown），
+    // 鼠标停在该类型上，右侧再展开“保存 / 另存为”。
+    //   保存  ：直接写到「设置 → 导出文件的默认保存路径」，文件名自动带时间戳
+    //   另存为：每次手动选位置，并记住这次选的目录（与默认目录分开记忆）
+    // 两条路径的目录是分开记忆的：另存为不会改写设置里的默认目录。
     QMenu *exportMenu = fileMenu->addMenu(QStringLiteral("导出数据"));
-    m_exportCsvAction = exportMenu->addAction(QStringLiteral("CSV…"));
-    m_exportCsvAction->setToolTip(QStringLiteral(
-        "宽表 time_s,ch0,…，带 # 注释元数据，Excel / pandas 可直接打开"));
-    connect(m_exportCsvAction, &QAction::triggered, this, [this]() {
-        startExport(DataExporter::Format::Csv);
-    });
-    m_exportMarkdownAction = exportMenu->addAction(QStringLiteral("Markdown…"));
-    m_exportMarkdownAction->setToolTip(QStringLiteral(
-        "同样的逐点数据写成 Markdown 表格，便于粘贴到文档或对话里"));
-    connect(m_exportMarkdownAction, &QAction::triggered, this, [this]() {
-        startExport(DataExporter::Format::Markdown);
-    });
-    m_exportCompactAction = exportMenu->addAction(QStringLiteral("精简 Markdown…"));
-    m_exportCompactAction->setToolTip(QStringLiteral(
-        "连续不变的采样合并成时间段，文件更小，便于给 AI 阅读"));
-    connect(m_exportCompactAction, &QAction::triggered, this, [this]() {
-        startExport(DataExporter::Format::CompactMarkdown);
-    });
-    m_importAction = fileMenu->addAction(QStringLiteral("导入 CSV…"));
-    m_importAction->setToolTip(QStringLiteral("读取 CSV 文件并按时间轴回放波形"));
-    connect(m_importAction, &QAction::triggered, this, &Baud::onImportCsv);
+
+    const struct {
+        DataExporter::Format format;
+        const char *label;
+        const char *tip;
+    } exportFormats[] = {
+        {DataExporter::Format::Csv, "CSV",
+         "宽表 time_s,ch0,…，带 # 注释元数据，Excel / pandas 可直接打开"},
+        {DataExporter::Format::Markdown, "Markdown",
+         "同样的逐点数据写成 Markdown 表格，便于粘贴到文档或对话里"},
+        {DataExporter::Format::CompactMarkdown, "精简 Markdown",
+         "连续不变的采样合并成时间段，文件更小，便于给 AI 阅读"},
+    };
+    for (const auto &entry : exportFormats) {
+        QMenu *formatMenu = exportMenu->addMenu(QString::fromUtf8(entry.label));
+        formatMenu->setToolTip(QString::fromUtf8(entry.tip));
+        const DataExporter::Format format = entry.format;
+
+        QAction *saveAction = formatMenu->addAction(QStringLiteral("保存"));
+        saveAction->setToolTip(QStringLiteral(
+            "直接保存到「设置 → 导出文件的默认保存路径」，文件名自动带时间戳"));
+        connect(saveAction, &QAction::triggered, this, [this, format]() {
+            startExport(format, false);
+        });
+
+        QAction *saveAsAction = formatMenu->addAction(QStringLiteral("另存为…"));
+        saveAsAction->setToolTip(QStringLiteral(
+            "手动选择保存位置；会记住上一次另存为的目录（不改动默认保存路径）"));
+        connect(saveAsAction, &QAction::triggered, this, [this, format]() {
+            startExport(format, true);
+        });
+
+        m_ioActions.append(saveAction);
+        m_ioActions.append(saveAsAction);
+    }
+
+    // 导入：CSV / Markdown / 精简 Markdown 由文件内容自动识别，
+    // 这里按格式给三个入口只是让用户一眼看出支持哪些格式。
+    QMenu *importMenu = fileMenu->addMenu(QStringLiteral("导入数据"));
+    const struct {
+        int format;
+        const char *label;
+        const char *tip;
+    } importFormats[] = {
+        {static_cast<int>(DataImporter::Format::Csv), "CSV",
+         "读取 CSV（time_s,ch0,…）并按时间轴回放波形"},
+        {static_cast<int>(DataImporter::Format::Markdown), "Markdown",
+         "读取逐点 Markdown 表格并按时间轴回放波形"},
+        {static_cast<int>(DataImporter::Format::CompactMarkdown), "精简 Markdown",
+         "读取“时间段”格式的 Markdown（t_start_s / t_end_s）"},
+    };
+    for (const auto &entry : importFormats) {
+        QAction *action = importMenu->addAction(QString::fromUtf8(entry.label));
+        action->setToolTip(QString::fromUtf8(entry.tip));
+        const int format = entry.format;
+        connect(action, &QAction::triggered, this, [this, format]() {
+            onImportData(format);
+        });
+        m_ioActions.append(action);
+    }
+    fileMenu->addSeparator();
+    QAction *settingsAction = fileMenu->addAction(QStringLiteral("设置…"));
+    settingsAction->setToolTip(QStringLiteral("导出文件的默认保存路径"));
+    connect(settingsAction, &QAction::triggered, this, &Baud::showSettingsDialog);
     fileMenu->addSeparator();
     QAction *quitAction = fileMenu->addAction(QStringLiteral("退出"));
     connect(quitAction, &QAction::triggered, this, &QWidget::close);
@@ -324,12 +377,28 @@ void Baud::buildUi()
                                .arg(QApplication::applicationVersion()));
     });
 
-    // 主题切换放在菜单栏右上角：不占波形工具栏，RawData 页也能用
-    m_themeButton = new QPushButton(menuBar());
+    // 菜单栏右上角：设置 + 主题切换。放在这里不占波形工具栏，RawData 页也能用。
+    // 用容器是为了让两个按钮并排（setCornerWidget 只接受一个控件）。
+    QWidget *cornerTools = new QWidget(menuBar());
+    QHBoxLayout *cornerLayout = new QHBoxLayout(cornerTools);
+    cornerLayout->setContentsMargins(0, 0, 4, 0);
+    cornerLayout->setSpacing(6);
+
+    m_settingsButton = new QPushButton(QStringLiteral("设置"), cornerTools);
+    m_settingsButton->setObjectName(QStringLiteral("themeToggle"));
+    m_settingsButton->setCursor(Qt::PointingHandCursor);
+    m_settingsButton->setFocusPolicy(Qt::NoFocus);
+    m_settingsButton->setToolTip(QStringLiteral("导出文件的默认保存路径"));
+    cornerLayout->addWidget(m_settingsButton);
+
+    m_themeButton = new QPushButton(cornerTools);
     m_themeButton->setObjectName(QStringLiteral("themeToggle"));
     m_themeButton->setCursor(Qt::PointingHandCursor);
     m_themeButton->setFocusPolicy(Qt::NoFocus);
-    menuBar()->setCornerWidget(m_themeButton, Qt::TopRightCorner);
+    cornerLayout->addWidget(m_themeButton);
+
+    menuBar()->setCornerWidget(cornerTools, Qt::TopRightCorner);
+    connect(m_settingsButton, &QPushButton::clicked, this, &Baud::showSettingsDialog);
     connect(m_themeButton, &QPushButton::clicked, this, &Baud::onThemeToggled);
     updateThemeButton();
 
@@ -577,16 +646,27 @@ void Baud::buildUi()
     QHBoxLayout *scopeBarLayout = new QHBoxLayout(scopeBar);
     scopeBarLayout->setContentsMargins(2, 0, 2, 0);
     scopeBarLayout->setSpacing(8);
-    scopeBarLayout->addWidget(new QLabel(QStringLiteral("缓冲窗口(ms)"), scopeBar));
+    scopeBarLayout->addWidget(new QLabel(QStringLiteral("缓冲窗口"), scopeBar));
     m_viewSpanSpin = new QSpinBox(scopeBar);
     m_viewSpanSpin->setRange(static_cast<int>(ScopePlot::kMinViewSpanMs),
                              static_cast<int>(ScopePlot::kMaxViewSpanMs));
-    m_viewSpanSpin->setSingleStep(100);
-    m_viewSpanSpin->setValue(static_cast<int>(ScopePlot::kDefaultViewSpanMs));
+    m_viewSpanSpin->setSingleStep(1000);
+    m_viewSpanSpin->setKeyboardTracking(false);
+    m_viewSpanSpin->setGroupSeparatorShown(true);
+    m_viewSpanSpin->setSuffix(QStringLiteral(" ms"));
+    m_viewSpanSpin->setValue(
+        QSettings().value(QStringLiteral("plot/bufferWindowMs"),
+                          static_cast<int>(ScopePlot::kDefaultViewSpanMs))
+            .toInt());
     m_viewSpanSpin->setToolTip(QStringLiteral(
         "数据保留时长：只保留最近这么多毫秒的数据，超出部分直接丢弃，"
         "导出、测量与回看同样只针对这一段。左右两条边界线的间距就是该值，"
-        "缩放到最宽时正好贴住绘图区左右边缘。点数上限 200000 点/通道仍然兜底"));
+        "缩放到最宽时正好贴住绘图区左右边缘（点数上限 200000 点/通道仍然兜底："
+        "采样率较高时，窗口设得再大也看不到更早的数据）。"
+        "上限 %1 ms（%2 分钟），默认 %3 ms")
+        .arg(ScopePlot::kMaxViewSpanMs)
+        .arg(ScopePlot::kMaxViewSpanMs / 60000)
+        .arg(ScopePlot::kDefaultViewSpanMs));
     scopeBarLayout->addWidget(m_viewSpanSpin);
     m_followButton = new QPushButton(QStringLiteral("跟随最新"), scopeBar);
     m_followButton->setCheckable(true);
@@ -691,6 +771,8 @@ void Baud::buildUi()
         m_store.setRetentionSeconds(static_cast<double>(value) / 1000.0);
         if (m_scope)
             m_scope->setViewSpan(value);
+        // 记住用户的窗口长度，下次启动沿用（默认 25 s）
+        QSettings().setValue(QStringLiteral("plot/bufferWindowMs"), value);
     });
     connect(m_scope, &ScopePlot::viewSpanChanged, this, [this](qint64 span) {
         QSignalBlocker blocker(m_viewSpanSpin);
@@ -1042,10 +1124,9 @@ void Baud::updateConnectionUi()
     // 导入途中改则会把已导入的前半段清掉。
     m_viewSpanSpin->setEnabled(!ioBusy);
 
-    // 导入/导出期间菜单项一并禁用：只靠 startExport/onImportCsv 里的判空兜底，
+    // 导入/导出期间菜单项一并禁用：只靠 startExport/onImportData 里的判空兜底，
     // 会把状态栏的“正在导出…”换成一条 3 秒后就消失的提示。
-    for (QAction *action : {m_exportCsvAction, m_exportMarkdownAction,
-                            m_exportCompactAction, m_importAction}) {
+    for (QAction *action : m_ioActions) {
         if (action)
             action->setEnabled(!ioBusy);
     }
@@ -1131,7 +1212,9 @@ void Baud::onConnectClicked()
     if (!m_serialThread || !m_serialThread->isRunning())
         restartSerialThread(QStringLiteral("连接前发现串口线程未运行"));
 
-    resetSession();
+    // 重新打开串口不清波形：只有“清空”才需要把波形全部清掉，
+    // 断开再连应当接着上一次的波形继续画（时间轴由 sessionTimeOrigin() 续上）。
+    continueSession();
     m_connecting = true;
     m_lastRxTimer.restart();
     m_idleChecks = 0;
@@ -1139,7 +1222,7 @@ void Baud::onConnectClicked()
     updateConnectionUi();
     DiagLog::write(QStringLiteral("请求打开串口：%1 @ %2")
                        .arg(settings.portName, QString::number(settings.baudRate)));
-    emit openPortRequested(settings, currentProtocol());
+    emit openPortRequested(settings, currentProtocol(), sessionTimeOrigin());
 }
 
 void Baud::onPauseClicked()
@@ -1306,12 +1389,13 @@ void Baud::onWatchdogTimer()
                            .arg(settings.portName));
         m_acceptData = false;
         restartSerialThread(QStringLiteral("接收看门狗超时"));
-        resetSession();
+        // 看门狗是“自动重连”，属于同一会话的延续：波形必须留下来
+        continueSession();
         m_connecting = true;
         m_connected = false;
         m_rxSinceOpen = false;
         updateConnectionUi();
-        emit openPortRequested(settings, mode);
+        emit openPortRequested(settings, mode, sessionTimeOrigin());
     }
 }
 
@@ -1479,7 +1563,51 @@ void Baud::onSendModeChanged(int index)
         m_sendEdit->setPlaceholderText(QStringLiteral("输入要发送的 ASCII 文本"));
 }
 
-void Baud::startExport(DataExporter::Format format)
+// 文件名里用的后缀：精简 Markdown 用 .compact.md，避免与逐点版同名覆盖
+static QString exportSuffix(DataExporter::Format format)
+{
+    switch (format) {
+    case DataExporter::Format::Markdown:
+        return QStringLiteral("md");
+    case DataExporter::Format::CompactMarkdown:
+        return QStringLiteral("compact.md");
+    case DataExporter::Format::Csv:
+    default:
+        return QStringLiteral("csv");
+    }
+}
+
+// “保存”的落盘路径：设置里的默认目录 + 自动文件名（Baud_时间戳）。
+// 目录缺失时退回文档目录；仍然不可用则返回空，由调用方提示去设置里改。
+QString Baud::autoExportPath(DataExporter::Format format) const
+{
+    QString dir = SettingsDialog::effectiveExportDir();
+    if (dir.isEmpty())
+        dir = QDir::currentPath();
+    if (!QDir().mkpath(dir))
+        return QString();
+
+    const QString stamp =
+        QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
+    return QDir(dir).filePath(
+        QStringLiteral("Baud_%1.%2").arg(stamp, exportSuffix(format)));
+}
+
+// 设置对话框：目前只有“导出文件的默认保存路径”
+void Baud::showSettingsDialog()
+{
+    SettingsDialog dialog(this);
+    if (dialog.exec() == QDialog::Accepted) {
+        const QString dir = SettingsDialog::exportDir();
+        statusBar()->showMessage(
+            dir.isEmpty()
+                ? QStringLiteral("已恢复默认导出目录（文档目录）")
+                : QStringLiteral("导出默认目录已设为 %1").arg(QDir::toNativeSeparators(dir)),
+            4000);
+    }
+}
+
+void Baud::startExport(DataExporter::Format format, bool saveAs)
 {
     if (m_exportThread) {
         // 用 0 超时：否则这条“请稍候”3 秒后过期，状态栏变空，反而看不出还在导出
@@ -1498,36 +1626,58 @@ void Baud::startExport(DataExporter::Format format)
 
     QString caption;
     QString filter;
-    QString suffix;
     QString busyText;
     switch (format) {
     case DataExporter::Format::Markdown:
         caption = QStringLiteral("导出 Markdown");
         filter = QStringLiteral("Markdown 文件 (*.md)");
-        suffix = QStringLiteral("md");
         busyText = QStringLiteral("正在导出 Markdown（导出期间暂停接收）…");
         break;
     case DataExporter::Format::CompactMarkdown:
         caption = QStringLiteral("导出精简 Markdown");
         filter = QStringLiteral("Markdown 文件 (*.md)");
-        suffix = QStringLiteral("compact.md");
         busyText = QStringLiteral("正在导出精简 Markdown（导出期间暂停接收）…");
         break;
     case DataExporter::Format::Csv:
     default:
         caption = QStringLiteral("导出 CSV");
         filter = QStringLiteral("CSV 文件 (*.csv)");
-        suffix = QStringLiteral("csv");
         busyText = QStringLiteral("正在导出 CSV（导出期间暂停接收）…");
         break;
     }
 
     const QString stamp =
         QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
-    const QString path = QFileDialog::getSaveFileName(
-        this, caption, QStringLiteral("Baud_%1.%2").arg(stamp, suffix), filter);
-    if (path.isEmpty())
-        return;
+    const QString defaultName = QStringLiteral("Baud_%1.%2").arg(stamp, exportSuffix(format));
+
+    QString path;
+    if (saveAs) {
+        // 另存为：默认打开上一次另存为的目录（与设置里的默认目录分开记忆），
+        // 没选过再退回默认导出目录。
+        QString startDir = SettingsDialog::lastSaveAsDir();
+        if (startDir.isEmpty())
+            startDir = SettingsDialog::effectiveExportDir();
+        const QString suggested =
+            startDir.isEmpty() ? defaultName : QDir(startDir).filePath(defaultName);
+
+        path = QFileDialog::getSaveFileName(this, caption, suggested, filter);
+        if (path.isEmpty())
+            return;
+
+        // 记住这一次选的目录，下次“另存为”直接打开这里
+        const QString chosenDir = QFileInfo(path).absolutePath();
+        if (!chosenDir.isEmpty())
+            SettingsDialog::setLastSaveAsDir(chosenDir);
+    } else {
+        // 保存：直接落到设置里的默认目录，文件名自动带时间戳，不弹对话框
+        path = autoExportPath(format);
+        if (path.isEmpty()) {
+            QMessageBox::warning(
+                this, QStringLiteral("导出数据"),
+                QStringLiteral("默认保存目录不可用，请先在「文件 → 设置…」里重新指定。"));
+            return;
+        }
+    }
 
     m_exportThread = new QThread(this);
     m_exporter = new DataExporter;
@@ -1637,7 +1787,7 @@ void Baud::onExportFinished(bool ok, const QString &message)
     updateConnectionUi();
 }
 
-void Baud::onImportCsv()
+void Baud::onImportData(int format)
 {
     if (m_importThread) {
         statusBar()->showMessage(QStringLiteral("正在导入，请稍候…"), 0);
@@ -1648,11 +1798,16 @@ void Baud::onImportCsv()
         return;
     }
 
+    const QString filter =
+        QStringLiteral("Baud 数据文件 (*.csv *.md *.txt);;"
+                       "CSV 文件 (*.csv);;Markdown 文件 (*.md);;所有文件 (*)");
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("导入 CSV"), QString(),
-        QStringLiteral("CSV 文件 (*.csv);;所有文件 (*)"));
+        this, QStringLiteral("导入数据"), SettingsDialog::lastImportDir(), filter);
     if (path.isEmpty())
         return;
+
+    // 记住这次选的目录，下次导入直接打开这里
+    SettingsDialog::setLastImportDir(QFileInfo(path).absolutePath());
 
     // 导入会替换当前会话，先断开串口避免两路数据混在一起。
     // m_importing 让 onFramesReceived 直接丢弃串口帧：closePortRequested 是异步的，
@@ -1670,32 +1825,32 @@ void Baud::onImportCsv()
     if (m_scope)
         m_scope->setBufferUnlimited(true);
     updateConnectionUi();
-    statusBar()->showMessage(QStringLiteral("正在导入 CSV…"), 0);
+    statusBar()->showMessage(QStringLiteral("正在导入…"), 0);
 
     m_importThread = new QThread(this);
-    m_importer = new CsvImporter;
+    m_importer = new DataImporter;
     m_importer->moveToThread(m_importThread);
     connect(m_importThread, &QThread::finished, m_importer, &QObject::deleteLater);
 
-    connect(m_importer, &CsvImporter::framesParsed, this, &Baud::onImportFrames);
-    connect(m_importer, &CsvImporter::imported, this, &Baud::onImportFinished);
-    connect(m_importer, &CsvImporter::progressChanged, this, [this](int percent) {
+    connect(m_importer, &DataImporter::framesParsed, this, &Baud::onImportFrames);
+    connect(m_importer, &DataImporter::imported, this, &Baud::onImportFinished);
+    connect(m_importer, &DataImporter::progressChanged, this, [this](int percent) {
         if (!m_importing)
             return;
-        statusBar()->showMessage(QStringLiteral("正在导入 CSV… %1%").arg(percent));
+        statusBar()->showMessage(QStringLiteral("正在导入… %1%").arg(percent));
     });
 
     m_importThread->start();
     // 同导出：请求投递失败时 importFile 不会执行，m_importing 会永久卡住界面
     if (!QMetaObject::invokeMethod(m_importer, "importFile", Qt::QueuedConnection,
-                                   Q_ARG(QString, path))) {
+                                   Q_ARG(QString, path), Q_ARG(int, format))) {
         m_importing = false;
         m_acceptData = true;
         stopIoThread(m_importThread);
         m_importer = nullptr;
         updateConnectionUi();
         statusBar()->clearMessage();
-        QMessageBox::warning(this, QStringLiteral("导入 CSV"),
+        QMessageBox::warning(this, QStringLiteral("导入数据"),
                              QStringLiteral("无法启动导入任务（导入线程未接受请求）。"));
     }
 }
@@ -1753,7 +1908,7 @@ void Baud::onImportFinished(bool ok, const QString &message, qint64 rowCount, in
         m_store.setRetentionSeconds(static_cast<double>(m_viewSpanSpin->value()) / 1000.0);
         if (m_scope)
             m_scope->setBufferUnlimited(false);
-        QMessageBox::warning(this, QStringLiteral("导入 CSV"), message);
+        QMessageBox::warning(this, QStringLiteral("导入数据"), message);
     }
 
     stopIoThread(m_importThread);
@@ -2063,6 +2218,48 @@ void Baud::appendRawData(const QByteArray &bytes)
 
     m_rawMonitor->moveCursor(QTextCursor::End);
     m_rawMonitor->insertPlainText(text);
+}
+
+// 重新打开串口前调用：保留缓冲里的波形与通道，只把会话级的统计与
+// 暂停状态复位，让新数据接在旧数据后面继续画。
+void Baud::continueSession()
+{
+    // 通道数锁定要解除：重连后设备可能换了通道数，锁着会把新帧整帧丢弃，
+    // 表现为“重连后波形完全没有”。通道数真的变了的话，appendFrames 会按
+    // 既有规则重置时间轴并重新校准（不同通道数的数据本来也没法拼在一起）。
+    m_store.unlockChannelCount();
+
+    // 结束上一次 CSV 导入的“无限制”状态：实时接收必须重新按缓冲窗口裁剪，
+    // 否则导入过的文件会一直留在内存里，与新数据混在同一段缓冲上。
+    m_store.setRetentionSeconds(static_cast<double>(m_viewSpanSpin->value()) / 1000.0);
+    if (m_scope)
+        m_scope->setBufferUnlimited(false);
+
+    m_paused = false;
+    m_pauseButton->setChecked(false);
+    m_pauseButton->setText(QStringLiteral("暂停"));
+    if (m_scope)
+        m_scope->setPaused(false);
+
+    m_plotDirty = false;
+    m_rxBytes = 0;
+    m_acceptedFrames = 0;
+    m_lastRxBytes = 0;
+    m_lastFrames = 0;
+    m_rxRate = 0;
+    m_frameRate = 0;
+    m_measuredPeriod = 0.0;
+    m_measuredJitter = 0.0;
+    m_rawTextChars = 0;
+    m_hexColumn = 0;
+    updateStatus();
+}
+
+// 下一次打开串口的时间轴起点：接着当前会话最后一帧的时刻。
+double Baud::sessionTimeOrigin() const
+{
+    const double last = m_store.lastTime();
+    return std::isfinite(last) && last > 0.0 ? last : 0.0;
 }
 
 void Baud::resetSession()

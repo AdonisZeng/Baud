@@ -18,12 +18,16 @@ double lowerQuartile(QVector<double> values)
 }
 } // namespace
 
-void FrameTimestamper::reset()
+void FrameTimestamper::reset(double timeOrigin)
 {
+    m_timeOrigin = (std::isfinite(timeOrigin) && timeOrigin > 0.0) ? timeOrigin : 0.0;
     m_prevChunkTime = 0.0;
     m_hasPrevChunk = false;
-    m_lastFrameTime = 0.0;
-    m_hasFrameTime = false;
+    // 时间轴起点就是“上一帧已经画到这里了”：重连后的第一批帧若因批内
+    // 向前展开而落到起点之前，下面“兜底 2”会把整批平移回起点之后，
+    // 保证跨重连的时间戳仍然严格递增（QCustomPlot 要求 X 唯一且有序）。
+    m_lastFrameTime = m_timeOrigin;
+    m_hasFrameTime = m_timeOrigin > 0.0;
     m_candidates.clear();
     m_period = 0.0;
     m_jitter = 0.0;
@@ -85,7 +89,8 @@ void FrameTimestamper::stamp(FrameBatch &frames, double chunkTime)
 
     // 以“批到达时刻”为锚，批内各帧按估计周期向前等距展开。
     // 这样既保证时间戳严格递增（绘图要求），又保证相邻帧间隔等于实测周期。
-    double time = chunkTime;
+    // chunkTime 是“本次连接后多少秒”，加上时间轴起点才是绝对时间。
+    double time = m_timeOrigin + chunkTime;
     for (int i = count - 1; i >= 0; --i) {
         frames[i].t = time;
         time -= period;

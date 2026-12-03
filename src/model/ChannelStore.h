@@ -30,6 +30,14 @@ public:
     FrameBatch appendFrames(const FrameBatch &frames);
     void clear();
 
+    // 重新打开串口（同一会话继续）时调用：只解除通道数锁定，不清数据。
+    // 锁定后通道数不匹配的帧会被整帧丢弃，而重新连接后设备可能换了通道数；
+    // 解除锁定后若通道数真的变了，appendFrames 会按既有规则重置时间轴
+    // （不同通道数的数据本来也没法拼在一起）。
+    void unlockChannelCount();
+    // 最后一个样本的时间戳（秒）；无数据时返回 NaN
+    double lastTime() const;
+
     // 数据保留时长（秒）：只保留最近 N 秒的样本，0 表示不按时间裁剪。
     // 与 kCapacity 的点数上限同时生效，先到者为准。
     void setRetentionSeconds(double seconds);

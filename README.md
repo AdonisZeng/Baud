@@ -13,14 +13,15 @@ Baud is a Windows serial-port host application for devices that send data with t
   - **FireWater** — comma-separated text lines.
   - **RawData** — raw byte stream, displayed as ASCII or HEX.
 - Real-time plot: dark and light themes (toggle at the top-right of the menu bar), real-time X axis (automatic Δt estimation) with always-visible buffer boundaries, legend, automatic Y range (until zoomed manually), wheel zoom on both axes, drag to pan, double-click to reset, pause and resume.
-- Export/import: **文件 → 导出数据** writes the session as CSV (`time_s,ch0,…` with `#` metadata), a Markdown table, or a compact Markdown table where runs of identical channel values collapse into `t_start_s`/`t_end_s` intervals; **文件 → 导入 CSV…** rebuilds the timeline and replays the waveform. Plot interaction help lives in **帮助 → 操作指南**.
+- Export/import: **文件 → 导出数据 → {CSV, Markdown, 精简 Markdown} → {保存, 另存为…}** writes the session as CSV (`time_s,ch0,…` with `#` metadata), a Markdown table, or a compact Markdown table where runs of identical channel values collapse into `t_start_s`/`t_end_s` intervals. **保存** writes to the default directory configured in **文件 → 设置…** without a dialog; **另存为…** picks a location and remembers that directory separately. **文件 → 导入数据** accepts CSV, Markdown and compact Markdown (format detected from the file content), rebuilds the timeline and replays the waveform. Plot interaction help lives in **帮助 → 操作指南**.
 - Channel table: visibility, color, current value and min/max of recent samples. Channels can be renamed (double-click the channel cell) and assigned a **channel type** with a user-defined code table (e.g. `RUN = 6`), so hover labels and the current value read `RUN：6` instead of a bare number; see **视图 → 通道配置…**.
 - Measurement panel (left column, below the channel table): Δt between the A/B cursors plus per-channel min/max/mean/median inside that interval.
 - Send panel: ASCII or HEX input with CR/LF/CRLF line endings.
 - Serial I/O and parsing run in a worker thread; the UI refreshes in batches. Port enumeration also runs off the GUI thread.
 - Self-healing serial link: no unbounded blocking calls on the UI path, a receive watchdog that reconnects when a port silently stops delivering bytes, and a rebuilt worker thread when a driver call hangs — a dead USB device no longer requires unplugging it or restarting the app.
 - Diagnostic log (**帮助 → 打开日志目录**): port open/close/error, watchdog actions and thread resets, rotated at 2 MB.
-- Ring buffer keeps up to 200,000 samples per channel.
+- Buffer window: only the most recent N ms are kept (default 25 s, up to 600 s), which bounds the plot, the measurement panel and exports alike; 200,000 samples per channel remain the hard fallback cap. The window length is remembered across restarts.
+- Reopening a port continues the existing waveform instead of clearing it: the timeline resumes after the last sample, and only **清空** resets everything.
 - Update check: **帮助 → 检查更新** queries GitHub Releases (also once per day at startup). Installed builds download the installer, verify its SHA256 and start it silently; portable builds open the release page.
 
 ## Protocol notes
@@ -127,8 +128,9 @@ Baud 是一款 Windows 串口上位机，用于接收、解析并实时绘制采
 - 串口收发与解析在独立线程中运行，界面按批次刷新；串口枚举同样在后台线程完成，设备异常时界面不会卡顿。
 - 串口链路自愈：界面线程上不再有任何无超时的阻塞调用，接收看门狗会在端口“假活着”（长时间收不到任何字节）时自动重连，驱动调用卡死时直接重建工作线程——设备掉线后不必再拔 USB 或重启程序。
 - 诊断日志（**帮助 → 打开日志目录**）：记录串口打开 / 关闭 / 错误、看门狗动作与线程复位，超过 2 MB 自动轮转。
-- 每通道环形缓冲按“缓冲窗口(ms)”只保留最近 N ms 的数据（超出即丢弃，导出与测量同样只覆盖这一段），另有 200,000 个样本/通道的绝对上限兜底。
-- 数据导出 / 导入：**文件 → 导出数据** 支持 CSV（带 `#` 元数据注释的 `time_s,ch0,…` 宽表）、Markdown（逐点表格）与精简 Markdown（连续相同值合并成时间段，便于给 AI 阅读）；**文件 → 导入 CSV…** 按时间列重建时间轴并回放波形。波形区交互说明见 **帮助 → 操作指南**。
+- 每通道环形缓冲按“缓冲窗口(ms)”只保留最近 N ms 的数据（默认 25 s、上限 600 s，超出即丢弃，导出与测量同样只覆盖这一段），另有 200,000 个样本/通道的绝对上限兜底；窗口长度存进设置，下次启动沿用。
+- 断开后重新连接会接着上一次的波形继续画（时间轴顺延），只有点 **清空** 才会全部清除。
+- 数据导出 / 导入：**文件 → 导出数据 → {CSV, Markdown, 精简 Markdown} → {保存, 另存为…}**，CSV 是带 `#` 元数据注释的 `time_s,ch0,…` 宽表，Markdown 是逐点表格，精简 Markdown 把连续相同的值合并成时间段（便于给 AI 阅读）。**保存** 直接写进 **文件 → 设置…** 配置的默认目录、不弹对话框；**另存为…** 手动选位置并单独记住该目录。**文件 → 导入数据** 支持 CSV、Markdown 与精简 Markdown（按文件内容自动识别），按时间列重建时间轴并回放波形。波形区交互说明见 **帮助 → 操作指南**。
 - 检查更新：**帮助 → 检查更新** 查询 GitHub Releases（启动后每日也会自动检查一次）。安装版下载安装包、校验 SHA256 后静默启动安装程序；便携版打开发布页面。
 
 ## 协议说明

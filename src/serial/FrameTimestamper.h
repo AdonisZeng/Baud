@@ -42,8 +42,9 @@ public:
         return static_cast<double>(nanoseconds) / 1e9;
     }
 
-    // 复位（重新连接时调用）
-    void reset();
+    // 复位。timeOrigin 是时间轴起点（秒）：重新连接时传当前会话的最后一帧时刻，
+    // 让新数据接着上一次的时间轴往后排（断开再连波形不能重来，只有清空才归零）。
+    void reset(double timeOrigin = 0.0);
 
     // 处理一批新到达的数据：chunkTime 为该批的到达时刻（秒），
     // frameCount 为该批解析出的帧数。返回 true 表示周期/抖动有更新。
@@ -56,6 +57,8 @@ public:
     double jitter() const { return m_jitter; }
 
 private:
+    // 时间轴起点（秒）：重新连接时接上上一次会话的末尾
+    double m_timeOrigin = 0.0;
     // 上一批到达时刻
     double m_prevChunkTime = 0.0;
     bool m_hasPrevChunk = false;
