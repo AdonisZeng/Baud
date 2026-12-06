@@ -223,6 +223,10 @@ private:
     bool m_connecting = false;
     bool m_paused = false;
     bool m_shuttingDown = false;
+    // 是否还有一次“用户点了断开、正在等 worker 回 closed”。
+    // 断开兜底定时器只认这个标记，不能看 m_connected：用户断开后立刻重连时，
+    // m_connected 已经是新连接的状态，回调会把刚连上的端口又拆掉。
+    bool m_disconnectPending = false;
     bool m_acceptData = true;
     bool m_plotDirty = false;
     // 导出期间冻结接收：保证导出区间对应的缓冲数据不被新数据覆盖

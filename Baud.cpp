@@ -37,6 +37,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIcon>
+#include <QIntValidator>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -95,6 +96,8 @@ QString userGuideHtml()
 <ul>
 <li>选择端口和波特率后点“连接”；数据位 / 校验 / 停止位 / 流控按设备配置填写。</li>
 <li><b>JustFloat / FireWater</b> 会解析成波形；<b>RawData</b> 不解析数值，右侧显示原始字节（ASCII 或 HEX）。</li>
+<li>FireWater 兼容 VOFA+ 的两种写法：直接 <code>1,2,3</code>，或带组名前缀的 <code>channels: 1,2,3</code>（前缀与冒号可为空，<code>image:</code> 前缀会被跳过）。</li>
+<li>波特率下拉框可以直接输入非标准值（设备用私有波特率时不必迁就列表）。</li>
 <li>切换协议会清空当前会话，避免两种协议的数据混在同一份缓冲里。</li>
 <li>串口列表每 2 秒自动刷新，也可以点端口输入框右侧的刷新按钮。</li>
 </ul>
@@ -106,7 +109,7 @@ QString userGuideHtml()
 <li>双击：绘图区或 X 轴带固定一根竖线；双击已有竖线将其移除；Y 轴带双击复位视图。</li>
 <li>单击竖线设为测量起点 A，Shift+单击设为终点 B；A/B 只用于测量，不裁剪波形。</li>
 <li>右键菜单：固定 / 移除竖线、设为 A / B、清除手动游标、复位视图。</li>
-<li>“缓冲窗口(ms)”是数据保留时长：内存只保留最近这么多毫秒的数据，超出部分直接丢弃，导出、测量与回看同样只针对这一段。</li>
+<li>“缓冲窗口(ms)”是数据保留时长：内存只保留最近这么多毫秒的数据，超出部分直接丢弃，导出、测量与回看同样只针对这一段。窗口改大只是“允许留更久”，已经被丢掉的数据不会回来。</li>
 <li>左右两条彩色竖线就是缓冲区两端（间距恒等于缓冲时长）：缩放到最宽时正好贴住绘图区左右边缘；放大 X 后它们会移出画面。</li>
 <li>“跟随最新”恢复自动跟随与自动 Y；暂停时波形停止刷新，继续后自动补齐。</li>
 </ul>
@@ -115,6 +118,7 @@ QString userGuideHtml()
 <ul>
 <li>通道编号从 <b>CH0</b> 开始（与协议里的 ch0 对应）。通道面板可勾选显示 / 隐藏。</li>
 <li>通道面板的当前值、最小值、最大值为最近 1000 点统计；鼠标悬停单元格可查看完整精度。</li>
+<li>导出时若默认目录里已有同名文件（同一秒内连按两次“保存”），会依次改用 <code>_2</code>、<code>_3</code> 后缀，不会静默覆盖上一次的结果。</li>
 <li>测量区间（A→B）面板显示 Δt 以及每个可见通道在该区间内的最小值、最大值、平均值与中位数；鼠标悬停单元格可查看完整精度与区间样本数。</li>
 </ul>
 
@@ -445,6 +449,14 @@ void Baud::buildUi()
                                    QStringLiteral("2400"),    QStringLiteral("1200")};
     m_baudCombo->addItems(baudRates);
     m_baudCombo->setCurrentText(QStringLiteral("460800"));
+    // 允许手填非常规波特率（很多设备用 1.5M、2.5M 之外的私有值，
+    // 固定列表选不到就只能改注册表）。输入只允许正整数，范围按 QSerialPort 的上限。
+    m_baudCombo->setEditable(true);
+    m_baudCombo->setInsertPolicy(QComboBox::NoInsert);
+    m_baudCombo->lineEdit()->setValidator(new QIntValidator(50, 12000000, m_baudCombo));
+    m_baudCombo->setToolTip(QStringLiteral(
+        "可以直接输入非标准波特率（如 1500000）；"
+        "设备用私有波特率时不必再迁就列表里的值"));
 
     m_dataBitsCombo = new QComboBox(serialGroup);
     m_dataBitsCombo->addItem(QStringLiteral("8 位"), static_cast<int>(QSerialPort::Data8));
@@ -1184,11 +1196,18 @@ void Baud::onConnectClicked()
         // 不挡住的话断开后波形仍会“冒”出一截旧数据。
         m_acceptData = false;
         emit closePortRequested();
+        // 正在断开：这条兜底定时器只对“这一次点击”有效。
+        // 此前它用 m_connected 判断是否超时，用户点“断开”后 1.5 s 内又点了
+        // “连接”，回调仍会看到 m_connected == true，于是刚连上的端口被
+        // restartSerialThread() 强行拆掉，界面跳成“未连接”，用户看到的是
+        // “断开后马上重连，连不上 / 刚连上就掉线”，只能再点一次。
+        m_disconnectPending = true;
         // 兜底：正常路径下 worker 会立刻发 closed；如果它卡在驱动调用里，
         // 这里在 1.5 s 后强制重建线程，避免“断开后再也连不上”。
         QTimer::singleShot(1500, this, [this]() {
-            if (m_shuttingDown || !m_connected)
+            if (m_shuttingDown || !m_disconnectPending)
                 return;
+            m_disconnectPending = false;
             DiagLog::write(QStringLiteral("关闭端口超时，强制重建串口线程"));
             m_acceptData = true;
             m_connected = false;
@@ -1207,6 +1226,14 @@ void Baud::onConnectClicked()
                                  QStringLiteral("没有可用串口，请插入设备后刷新。"));
         return;
     }
+    // 波特率输入框现在允许手填：清空或填了非法值时 currentText().toInt()
+    // 会得到 0，QSerialPort 会以 “Invalid baud rate” 打开失败并弹一条
+    // 语焉不详的错误。这里提前拦下，给出能照做的提示。
+    if (settings.baudRate <= 0) {
+        QMessageBox::warning(this, QStringLiteral("串口"),
+                             QStringLiteral("波特率无效：请在波特率输入框里填写正整数（如 115200）。"));
+        return;
+    }
 
     // 上一次的 worker 可能已经卡死：只要线程不在运行就重建
     if (!m_serialThread || !m_serialThread->isRunning())
@@ -1215,6 +1242,9 @@ void Baud::onConnectClicked()
     // 重新打开串口不清波形：只有“清空”才需要把波形全部清掉，
     // 断开再连应当接着上一次的波形继续画（时间轴由 sessionTimeOrigin() 续上）。
     continueSession();
+    // 这次是“连接”，此前那次断开（如果还没回 closed）不再需要超时兜底：
+    // 留着它会在 1.5 s 后把这条新连接拆掉。
+    m_disconnectPending = false;
     m_connecting = true;
     m_lastRxTimer.restart();
     m_idleChecks = 0;
@@ -1295,6 +1325,8 @@ void Baud::onWorkerOpened()
     m_acceptData = true;
     m_connected = true;
     m_connecting = false;
+    // 端口已经打开：上一次断开的兜底定时器不能再触发
+    m_disconnectPending = false;
     m_idleChecks = 0;
     m_rxSinceOpen = false;
     m_lastRxTimer.restart();
@@ -1317,6 +1349,8 @@ void Baud::onWorkerClosed()
     m_acceptData = true;
     m_connected = false;
     m_connecting = false;
+    // 断开已经完成：兜底定时器无事可做
+    m_disconnectPending = false;
     m_idleChecks = 0;
     const bool wasPaused = m_paused;
     m_paused = false;
@@ -1349,6 +1383,10 @@ void Baud::onWorkerClosed()
 void Baud::onWatchdogTimer()
 {
     if (!m_connected || m_connecting || m_shuttingDown)
+        return;
+    // 用户已经点了“断开”、正在等 worker 回 closed：这时再去“自动重连”等于
+    // 跟用户的意图打架，会把刚拆掉的端口重新打开。
+    if (m_disconnectPending)
         return;
     // 导出/导入期间本来就冻结接收，不能当成故障
     if (m_exporting || m_importing || m_paused)
@@ -1409,6 +1447,7 @@ void Baud::onWorkerError(const QString &message)
     if (m_connecting) {
         m_connecting = false;
         m_connected = false;
+        m_disconnectPending = false;
         updateConnectionUi();
         QMessageBox::warning(this, QStringLiteral("串口错误"), message);
         return;
@@ -1589,8 +1628,19 @@ QString Baud::autoExportPath(DataExporter::Format format) const
 
     const QString stamp =
         QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
-    return QDir(dir).filePath(
-        QStringLiteral("Baud_%1.%2").arg(stamp, exportSuffix(format)));
+    const QDir target(dir);
+    const QString suffix = exportSuffix(format);
+
+    // 文件名只精确到秒，而 DataExporter 打开文件时用的是 Truncate：
+    // 同一秒内连按两次“保存”会**静默覆盖**上一次导出的文件。
+    // 这里在同名文件已存在时依次尝试 _2、_3…，保证每次导出都落到新文件上。
+    const QString base = QStringLiteral("Baud_%1").arg(stamp);
+    QString path = target.filePath(QStringLiteral("%1.%2").arg(base, suffix));
+    for (int attempt = 2; QFileInfo::exists(path) && attempt <= 999; ++attempt) {
+        path = target.filePath(
+            QStringLiteral("%1_%2.%3").arg(base).arg(attempt).arg(suffix));
+    }
+    return path;
 }
 
 // 设置对话框：目前只有“导出文件的默认保存路径”

@@ -9,6 +9,7 @@
 #include "model/ChannelConfig.h"
 #include "io/DataExporter.h"
 #include "io/DataImporter.h"
+#include "protocol/FireWaterParser.h"
 #include "ui/ValueFormat.h"
 
 #include <QCoreApplication>
@@ -1147,6 +1148,194 @@ int main(int argc, char **argv)
         check(std::fabs(span - (ChannelStore::kCapacity - 1) * period) < 0.01,
               QStringLiteral("超长窗口：实际时长 = 容量对应的时长（%1 s）")
                   .arg((ChannelStore::kCapacity - 1) * period, 0, 'f', 3));
+    }
+
+    // ---- 14. FireWater 的“通道组名 + 冒号”前缀 ----
+    // VOFA+ 官方示例是 "channels: 1.38,0.97\n"，前缀与冒号可以为空。
+    // 不识别前缀时，设备照官方写法发送会让整行解析失败、波形完全不显示。
+    {
+        FireWaterParser parser;
+        const FrameBatch withPrefix = parser.feed("channels: 1,2,3\n");
+        check(withPrefix.size() == 1, QStringLiteral("FireWater 前缀：带组名的行能解析（%1 帧）")
+                                           .arg(withPrefix.size()));
+        check(withPrefix.size() == 1 && withPrefix.first().values.size() == 3
+                  && withPrefix.first().values.at(0) == 1.0
+                  && withPrefix.first().values.at(1) == 2.0
+                  && withPrefix.first().values.at(2) == 3.0,
+              "FireWater 前缀：组名后面的数值解析正确");
+
+        const FrameBatch plain = parser.feed("4,5\n");
+        check(plain.size() == 1 && plain.first().values.size() == 2,
+              "FireWater 前缀：没有前缀的普通行仍然正常");
+
+        // 前缀与数据被分批切开：必须等整行到齐再解析
+        const FrameBatch splitHead = parser.feed("samp");
+        const FrameBatch splitTail = parser.feed("les: 6,7\n");
+        check(splitHead.isEmpty() && splitTail.size() == 1
+                  && splitTail.first().values.at(1) == 7.0,
+              "FireWater 前缀：跨批次切开仍能解析");
+
+        // "image:" 是 VOFA+ 的图片前缀，不是数据帧
+        check(parser.feed("image: 1,2\n").isEmpty(), "FireWater 前缀：image 前缀被跳过");
+
+        // 前缀里有中文/空格也不能影响解析
+        const FrameBatch spaced = parser.feed("  电机状态 : 8 , 9 \n");
+        check(spaced.size() == 1 && spaced.first().values.size() == 2
+                  && spaced.first().values.at(0) == 8.0
+                  && spaced.first().values.at(1) == 9.0,
+              "FireWater 前缀：带空格的中文组名解析正确");
+
+        // 冒号后面没有数据：整行丢弃，不能产生空帧
+        check(parser.feed("status:\n").isEmpty(), "FireWater 前缀：只有组名没有数据时丢弃");
+    }
+
+    // ---- 15. 导入时按文件内容识别格式，入口选错不该失败 ----
+    {
+        const QString path = QDir::tempPath() + "/baud_import_hint_mismatch.md";
+        QFile::remove(path);
+
+        const int channelCount = 2;
+        QVector<double> times = {0.001, 0.002};
+        QVector<double> values = {1.0, 2.0, 3.0, 4.0};
+        DataExporter exporter;
+        exporter.open(path, QStringLiteral("# Baud 数据导出, 带逗号的元数据\n"), channelCount,
+                      static_cast<int>(DataExporter::Format::Markdown));
+        exporter.appendChunk(times, values);
+        exporter.close();
+
+        int importedRows = 0;
+        int importedChannels = 0;
+        bool importOk = false;
+        FrameBatch imported;
+        DataImporter importer;
+        QObject::connect(&importer, &DataImporter::framesParsed,
+                         [&imported](const FrameBatch &batch) { imported += batch; });
+        QObject::connect(&importer, &DataImporter::imported,
+                         [&](bool ok, const QString &, qint64 rows, int channels) {
+                             importOk = ok;
+                             importedRows = static_cast<int>(rows);
+                             importedChannels = channels;
+                         });
+        // 用户从“导入数据 → CSV”打开一个 Markdown 文件
+        importer.importFile(path, static_cast<int>(DataImporter::Format::Csv));
+
+        check(importOk, "格式识别：入口选错（CSV 打开 Markdown）仍按内容成功导入");
+        check(importedChannels == channelCount,
+              QStringLiteral("格式识别：通道数正确（%1）").arg(importedChannels));
+        check(importedRows == 2, QStringLiteral("格式识别：行数正确（%1）").arg(importedRows));
+
+        QFile::remove(path);
+    }
+
+    // ---- 16. 时间轴单调性闸门 ----
+    // indexAtTime()/nearestIndexAtTime() 直接在时间轴上二分，非单调会让
+    // 测量区间、悬停取样与曲线裁剪全部错位。导入文件、跨重连残帧都可能
+    // 送入乱序时间戳，ChannelStore 必须自己挡住。
+    {
+        ChannelStore store;
+        const auto push = [&store](double t, double value) {
+            Frame frame;
+            frame.t = t;
+            frame.values << value;
+            FrameBatch batch;
+            batch.append(frame);
+            return store.appendFrames(batch).size();
+        };
+
+        check(push(1.0, 10.0) == 1, "时间轴闸门：首帧正常接收");
+        check(push(2.0, 20.0) == 1, "时间轴闸门：递增帧正常接收");
+        check(push(2.0, 30.0) == 0, "时间轴闸门：重复时间戳被丢弃");
+        check(push(1.5, 40.0) == 0, "时间轴闸门：时间倒退被丢弃");
+        check(push(std::numeric_limits<double>::quiet_NaN(), 50.0) == 0,
+              "时间轴闸门：非有限时间戳被丢弃");
+        check(store.sampleCount() == 2,
+              QStringLiteral("时间轴闸门：只保留合法帧（%1）").arg(store.sampleCount()));
+        check(store.timeAt(1) == 2.0 && store.timeAt(0) == 1.0,
+              "时间轴闸门：时间轴仍然严格递增");
+
+        // 清空后可以重新从任意时刻开始（重新导入/新会话）
+        store.clear();
+        check(push(0.5, 1.0) == 1, "时间轴闸门：清空后重新接收首帧");
+    }
+
+    // ---- 17. FireWater 前缀守卫：冒号前含逗号视为畸形数据 ----
+    // 只按第一个冒号切会让 "1,2:3" 丢掉前两个数值、悄悄变成一个 1 通道的帧，
+    // 通道数还没锁定的启动阶段会因此把校准带偏。畸形行必须整行丢弃。
+    {
+        FireWaterParser parser;
+        check(parser.feed("1,2:3\n").isEmpty(),
+              "FireWater 前缀：冒号前含逗号的畸形行整行丢弃");
+
+        const FrameBatch named = parser.feed("ch: 4,5\n");
+        check(named.size() == 1 && named.first().values.size() == 2
+                  && named.first().values.at(0) == 4.0
+                  && named.first().values.at(1) == 5.0,
+              "FireWater 前缀：正常组名不受守卫影响");
+
+        // 中文组名按 UTF-8 解码（此前用 fromLatin1 会得到乱码前缀）
+        const FrameBatch cjk = parser.feed("状态: 6,7\n");
+        check(cjk.size() == 1 && cjk.first().values.at(1) == 7.0,
+              "FireWater 前缀：UTF-8 中文组名解析正确");
+    }
+
+    // ---- 18. 格式识别不区分大小写 ----
+    // | Time_s | 开头的 Markdown 从“导入 → CSV”入口进来时必须按内容识别，
+    // 否则会回退成 CSV 解析、整份文件报“没有找到表头”。
+    {
+        const QString path = QDir::tempPath() + "/baud_detect_case.md";
+        QFile::remove(path);
+        QFile file(path);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            file.write("| Time_s | ch0 |\n| ---: | ---: |\n| 0.001 | 1 |\n");
+            file.close();
+        }
+
+        check(DataImporter::detectFormat(path) == DataImporter::Format::Markdown,
+              "格式识别：| Time_s | 表头按 Markdown 识别（不区分大小写）");
+
+        int rows = 0;
+        bool ok = false;
+        DataImporter importer;
+        QObject::connect(&importer, &DataImporter::imported,
+                         [&](bool importedOk, const QString &, qint64 rowCount, int) {
+                             ok = importedOk;
+                             rows = static_cast<int>(rowCount);
+                         });
+        importer.importFile(path, static_cast<int>(DataImporter::Format::Csv));
+        check(ok && rows == 1,
+              QStringLiteral("格式识别：| Time_s | 用 CSV 入口也能导入（%1 行）").arg(rows));
+
+        QFile::remove(path);
+    }
+
+    // ---- 19. 坏时间戳不参与“通道数锁定”计数 ----
+    // 被时间轴闸门丢掉的帧若仍计入连续同通道数，启动初期几个坏时间戳
+    // 就能把通道数锁死，之后设备换通道数会被“锁定后整帧丢弃”卡成空白。
+    {
+        ChannelStore store;
+        const auto pushN = [&store](double t, int channels) {
+            Frame frame;
+            frame.t = t;
+            for (int i = 0; i < channels; ++i)
+                frame.values << (i + 1);
+            FrameBatch batch;
+            batch.append(frame);
+            return store.appendFrames(batch).size();
+        };
+
+        check(pushN(1.0, 2) == 1, "通道锁定：首帧建立 2 通道会话");
+        store.unlockChannelCount();
+
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        for (int i = 0; i < 4; ++i)
+            check(pushN(nan, 2) == 0, "通道锁定：坏时间戳帧被丢弃");
+
+        // 先推入再取通道数：同一条 check 的实参求值顺序不确定，
+        // 直接写在实参里会打印出推入之前的旧通道数。
+        const int acceptedAfterBad = pushN(2.0, 3);
+        check(acceptedAfterBad == 1 && store.channelCount() == 3,
+              QStringLiteral("通道锁定：坏帧未参与计数，仍可重校准到 3 通道（%1）")
+                  .arg(store.channelCount()));
     }
 
     g_log.write(QStringLiteral("%1\n")

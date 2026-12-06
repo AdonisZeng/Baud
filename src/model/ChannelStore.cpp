@@ -58,6 +58,20 @@ FrameBatch ChannelStore::appendFrames(const FrameBatch &frames)
             ensureBuffers();
         }
 
+        // 时间戳必须严格递增：indexAtTime()/nearestIndexAtTime() 直接在这条时间轴上
+        // 二分，非单调会让测量区间、悬停取样与曲线裁剪全错位。
+        // 正常路径由 FrameTimestamper 保证，但导入文件、跨重连残帧、以及
+        // 未来新增的数据来源都可能把乱序时间戳送进来，这里做最后一道闸门：
+        // 不大于上一帧的直接丢弃（宁少一个采样点，也不要破坏整条时间轴）。
+        if (m_sampleCount > 0) {
+            const double last = rawTime(m_sampleCount - 1);
+            if (std::isfinite(last) && (!std::isfinite(frame.t) || frame.t <= last))
+                continue;
+        }
+
+        // “连续同通道数”的计数只统计真正入库的帧：被上面时间轴闸门丢掉的
+        // 坏帧若参与计数，启动初期几帧坏时间戳就能把通道数提前锁死，之后
+        // 设备换通道数时会被“锁定后整帧丢弃”卡成空白。
         if (m_matchingChannelFrames < kChannelLockThreshold)
             ++m_matchingChannelFrames;
 

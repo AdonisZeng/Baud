@@ -10,7 +10,7 @@ Baud is a Windows serial-port host application for devices that send data with t
 - Serial setup: port, editable baud rate (common presets from 1,200 to 3,000,000), data bits, parity, stop bits and flow control.
 - Three VOFA+ protocol modes:
   - **JustFloat** — little-endian `float32` array terminated by `00 00 80 7F`.
-  - **FireWater** — comma-separated text lines.
+  - **FireWater** — comma-separated text lines (an optional `channels:` group prefix is accepted).
   - **RawData** — raw byte stream, displayed as ASCII or HEX.
 - Real-time plot: dark and light themes (toggle at the top-right of the menu bar), real-time X axis (automatic Δt estimation) with always-visible buffer boundaries, legend, automatic Y range (until zoomed manually), wheel zoom on both axes, drag to pan, double-click to reset, pause and resume.
 - Export/import: **文件 → 导出数据 → {CSV, Markdown, 精简 Markdown} → {保存, 另存为…}** writes the session as CSV (`time_s,ch0,…` with `#` metadata), a Markdown table, or a compact Markdown table where runs of identical channel values collapse into `t_start_s`/`t_end_s` intervals. **保存** writes to the default directory configured in **文件 → 设置…** without a dialog; **另存为…** picks a location and remembers that directory separately. **文件 → 导入数据** accepts CSV, Markdown and compact Markdown (format detected from the file content), rebuilds the timeline and replays the waveform. Plot interaction help lives in **帮助 → 操作指南**.
@@ -29,7 +29,7 @@ Baud is a Windows serial-port host application for devices that send data with t
 | Protocol | Format | Notes |
 |---|---|---|
 | JustFloat | Little-endian `float32` array + `00 00 80 7F` | The terminator is the byte representation of `+Inf`. A channel value that happens to be `+Inf` collides with the terminator; this is a limitation of the protocol. |
-| FireWater | One CSV line per frame, ended by `\n` | `\r\n` is accepted. Empty lines and lines with invalid numbers are discarded. |
+| FireWater | One CSV line per frame, ended by `\n` | `\r\n` is accepted. An optional channel-group prefix is allowed, i.e. `channels: 1,2,3` as well as plain `1,2,3`; `image:` lines are skipped. Empty lines and lines with invalid numbers are discarded. |
 | RawData | Raw byte stream | No frame parsing; displayed as ASCII or HEX. |
 
 The channel count (1–64) is recalibrated when early frames disagree, so opening a port mid-frame does not corrupt the session. After four consecutive matching frames it is locked, and later frames with a different channel count are dropped.
@@ -119,7 +119,7 @@ Baud 是一款 Windows 串口上位机，用于接收、解析并实时绘制采
 - 串口配置：端口、可编辑波特率（常用预设 1,200–3,000,000）、数据位、校验、停止位、流控。
 - 三种 VOFA+ 协议：
   - **JustFloat**：小端 `float32` 数组 + 固定帧尾 `00 00 80 7F`。
-  - **FireWater**：逗号分隔的 CSV 文本行。
+  - **FireWater**：逗号分隔的 CSV 文本行，兼容 `channels: 1,2,3` 这种带组名前缀的写法。
   - **RawData**：原始字节流，按 ASCII 或 HEX 查看。
 - 实时波形：深色 / 浅色主题可切换（菜单栏右上角），X 轴为真实时间（自动估计 Δt）；“缓冲窗口(ms)”是数据保留时长，波形从右边界进入、到左边界移出，缩放到最宽时两条边界线正好贴住左右边缘；Y 轴刻度在右侧，图例在左上角；自动 Y 轴（手动缩放后关闭，双击恢复）、滚轮缩放 X/Y 轴、拖动、双击复位、暂停/恢复。
 - 通道面板：显示/隐藏、颜色、当前值、最近样本的最小/最大值。通道可双击“通道”列改名，也可指定**通道类型**并自定义码表（如 `RUN = 6`），命中码表时悬停标签与当前值显示 `RUN：6` 而非纯数值，配置入口见 **视图 → 通道配置…**。
@@ -138,7 +138,7 @@ Baud 是一款 Windows 串口上位机，用于接收、解析并实时绘制采
 | 协议 | 格式 | 说明 |
 |---|---|---|
 | JustFloat | 小端 `float32` 数组 + `00 00 80 7F` | 帧尾是 `+Inf` 的字节表示；若某通道数据恰为 `+Inf`，会与帧尾冲突，属协议固有限制。 |
-| FireWater | 每行 CSV，以 `\n` 结束 | 支持 `\r\n`；空行和非法数值行会被丢弃。 |
+| FireWater | 每行 CSV，以 `\n` 结束 | 支持 `\r\n`；允许 VOFA+ 的通道组名前缀，即 `channels: 1,2,3` 与 `1,2,3` 都能解析，`image:` 行会跳过；空行和非法数值行会被丢弃。 |
 | RawData | 原始字节流 | 不做帧解析，仅按 ASCII/HEX 显示。 |
 
 启动初期若通道数不一致会自动按后续完整帧校准（1–64 通道），以兼容中途打开串口；连续 4 帧一致后锁定通道数，之后通道数不匹配的帧会被整帧丢弃。

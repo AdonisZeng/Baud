@@ -115,17 +115,23 @@ DataImporter::Format DataImporter::detectFormat(const QString &path)
             const QStringList cells = splitTableRow(trimmed);
             if (!cells.isEmpty()) {
                 const QString first = stripDecorations(cells.first());
-                if (first.startsWith(QLatin1String("t_start_s")))
+                if (first.startsWith(QLatin1String("t_start_s"), Qt::CaseInsensitive))
                     return Format::CompactMarkdown;
-                if (first.startsWith(QLatin1String("time_s")))
+                // 与下面 CSV 分支保持一致：表头比较不区分大小写，
+                // 否则 | Time_s | 开头的文件从“导入 → CSV”入口进来会识别失败。
+                if (first.startsWith(QLatin1String("time_s"), Qt::CaseInsensitive))
                     return Format::Markdown;
             }
             continue;
         }
 
         // 普通 CSV 表头：time_s,ch0,…
-        if (trimmed.contains(QLatin1Char(',')))
+        // 不能只看“含英文逗号”：Markdown 的正文行里也可能出现逗号，
+        // 误判成 CSV 后整份文件都会解析失败（表头第一列不是 time_s）。
+        if (trimmed.startsWith(QLatin1String("time_s"), Qt::CaseInsensitive)
+            && trimmed.contains(QLatin1Char(','))) {
             return Format::Csv;
+        }
     }
     return Format::Auto;
 }
@@ -159,9 +165,13 @@ void DataImporter::importFile(const QString &path, int format)
         return;
     }
 
-    Format resolved = static_cast<Format>(format);
+    // 格式以文件内容为准：导入菜单里的三个入口只是“提示”，用户选错入口
+    // （例如把导出的 .md 用“CSV”打开）时不应该直接失败。
+    // 先按内容识别，识别不出来才退回入口传进来的格式，最后兜底 CSV。
+    const Format requested = static_cast<Format>(format);
+    Format resolved = detectFormat(path);
     if (resolved == Format::Auto)
-        resolved = detectFormat(path);
+        resolved = requested;
     if (resolved == Format::Auto)
         resolved = Format::Csv;
 
@@ -236,8 +246,8 @@ void DataImporter::importFile(const QString &path, int format)
 
             // 表头第一列必须是时间列；不是的话说明还没走到表头
             const QString first = cells.first().trimmed();
-            if (!(first.startsWith(QLatin1String("time_s"))
-                  || first.startsWith(QLatin1String("t_start_s"))))
+            if (!(first.startsWith(QLatin1String("time_s"), Qt::CaseInsensitive)
+                  || first.startsWith(QLatin1String("t_start_s"), Qt::CaseInsensitive)))
                 continue;
 
             expectedColumns = cells.size();
