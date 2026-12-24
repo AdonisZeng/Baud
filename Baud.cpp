@@ -104,27 +104,28 @@ QString userGuideHtml()
 
 <h3>波形区交互</h3>
 <ul>
-<li>滚轮：绘图区内同时缩放 X/Y；在 X 轴刻度带只缩放 X；在右侧 Y 轴刻度带只缩放 Y。</li>
-<li>左键拖动：平移视图（会关闭“跟随最新”和自动 Y 缩放），平移不会越过缓冲区两端。</li>
+<li>滚轮：在绘图区或 X 轴刻度带缩放时间跨度；在右侧 Y 轴刻度带只缩放 Y（关闭自动 Y）。</li>
+<li><b>跟随最新时滚轮放大 X 不会停住波形</b>：视窗右端始终钉在最新数据上、按缩放后的时间跨度继续滚动；若自动 Y 开启，纵向也会自动聚焦当前放大区段的波形极值。缩小回整个缓冲区宽度即恢复标准整窗跟随。</li>
+<li>左键拖动平移：会关闭“跟随最新”（用于回看历史波形），平移不会越过缓冲区两端；想看历史也可先取消勾选「跟随最新」再放大。单击波形设置 A/B 游标不会打断跟随。</li>
 <li>双击：绘图区或 X 轴带固定一根竖线；双击已有竖线将其移除；Y 轴带双击复位视图。</li>
 <li>单击竖线设为测量起点 A，Shift+单击设为终点 B；A/B 只用于测量，不裁剪波形。</li>
 <li>右键菜单：固定 / 移除竖线、设为 A / B、清除手动游标、复位视图。</li>
 <li>“缓冲窗口(ms)”是数据保留时长：内存只保留最近这么多毫秒的数据，超出部分直接丢弃，导出、测量与回看同样只针对这一段。窗口改大只是“允许留更久”，已经被丢掉的数据不会回来。</li>
-<li>左右两条彩色竖线就是缓冲区两端（间距恒等于缓冲时长）：缩放到最宽时正好贴住绘图区左右边缘；放大 X 后它们会移出画面。</li>
-<li>“跟随最新”恢复自动跟随与自动 Y；暂停时波形停止刷新，继续后自动补齐。</li>
+<li>左右两条彩色竖线就是缓冲区两端（间距恒等于缓冲时长）：缩放到最宽时正好贴住绘图区左右边缘；放大 X 后右边界仍在最新数据处可见、左边界移到画面左侧之外（回看历史时两条边界线都可能移出画面）。</li>
+<li>“跟随最新”恢复整缓冲跟随与自动 Y（清除滚轮缩放跨度）；暂停时波形停止刷新，继续后自动补齐。</li>
 </ul>
 
 <h3>通道与测量</h3>
 <ul>
-<li>通道编号从 <b>CH0</b> 开始（与协议里的 ch0 对应）。通道面板可勾选显示 / 隐藏。</li>
-<li>通道面板的当前值、最小值、最大值为最近 1000 点统计；鼠标悬停单元格可查看完整精度。</li>
+<li>通道编号从 <b>CH0</b> 开始（与协议里的 ch0 对应）。左侧“通道与测量”面板按行合并了通道控制与区间统计：“显示”列勾选框控制波形显示 / 隐藏，“通道”列色块对应曲线颜色。</li>
+<li>“当前”列是最近一次收到的数值（命中码表时显示“码名：码值”）；“最小 / 最大 / 平均 / 中位”四列是上方 Δt 所对应 A→B 测量区间内的统计，只统计已勾选的通道。未勾选的通道仍保留在表中，当前值照常刷新、区间列显示 <code>--</code>，方便随时重新勾选。</li>
+<li>鼠标悬停在数值单元格上可查看完整精度与区间样本数。默认 A/B 在缓冲区两端，区间统计是“整段缓冲概览”（约 600 ms 刷新一次）；一旦把 A 或 B 设为固定游标，区间统计按 250 ms（或统计耗时的 4 倍退避）刷新，而“当前”列始终按 4 Hz 刷新。</li>
 <li>导出时若默认目录里已有同名文件（同一秒内连按两次“保存”），会依次改用 <code>_2</code>、<code>_3</code> 后缀，不会静默覆盖上一次的结果。</li>
-<li>测量区间（A→B）面板显示 Δt 以及每个可见通道在该区间内的最小值、最大值、平均值与中位数；鼠标悬停单元格可查看完整精度与区间样本数。</li>
 </ul>
 
 <h3>通道配置（名称 / 状态码 / 错误码）</h3>
 <ul>
-<li><b>改名</b>：双击通道表里的“通道”列直接改名，或点左侧面板的“通道配置…”。新名字会同步到波形图例与悬停提示，配置会被记住。</li>
+<li><b>改名</b>：双击“通道”列的名称直接改名，或点左侧面板的“通道配置…”。新名字会同步到波形图例与悬停提示，配置会被记住。</li>
 <li><b>码值解释</b>：不同工程、不同工程师的状态码 / 错误码定义都不一样，可以在“通道配置 → 通道类型”里新增自己的类型（如 <code>foc.state</code>、<code>prot_val.fault</code>），并给每种类型定义“码名 = 码值”（例如 <code>RUN = 6</code>）。</li>
 <li>给通道指定类型后，波形悬停提示与通道表当前值会直接显示成 <b>码名：码值</b>（如 <code>RUN：6</code>），不用再对着数字猜含义。</li>
 <li>“视图 → 通道配置…”是同一个入口；导出的 CSV / Markdown 元数据里也会带上通道名称。</li>
@@ -417,8 +418,8 @@ void Baud::buildUi()
 
     // 左侧控制面板
     QWidget *left = new QWidget(splitter);
-    left->setMinimumWidth(320);
-    left->setMaximumWidth(430);
+    left->setMinimumWidth(430);
+    left->setMaximumWidth(560);
     QVBoxLayout *leftLayout = new QVBoxLayout(left);
     leftLayout->setContentsMargins(0, 0, 0, 0);
     leftLayout->setSpacing(8);
@@ -426,8 +427,8 @@ void Baud::buildUi()
     QGroupBox *serialGroup = new QGroupBox(QStringLiteral("串口"), left);
     QGridLayout *serialGrid = new QGridLayout(serialGroup);
     serialGrid->setHorizontalSpacing(8);
-    serialGrid->setVerticalSpacing(8);
-    serialGrid->setContentsMargins(10, 14, 10, 10);
+    serialGrid->setVerticalSpacing(6);
+    serialGrid->setContentsMargins(10, 12, 10, 8);
 
     m_portCombo = new QComboBox(serialGroup);
     // 串口描述（"COM9 · USB-SERIAL CH340"）可能很长，sizeHint 不要跟着最长项变宽
@@ -492,7 +493,7 @@ void Baud::buildUi()
 
     m_connectButton = new QPushButton(QStringLiteral("连接"), serialGroup);
     m_connectButton->setObjectName(QStringLiteral("primaryButton"));
-    m_connectButton->setMinimumHeight(32);
+    m_connectButton->setMinimumHeight(28);
 
     // 端口行：下拉框和刷新按钮放进同一个横向布局并整行铺满，
     // 右边缘与下面的波特率等字段对齐（此前按钮单独占一列，端口框比下面窄一截）
@@ -550,96 +551,84 @@ void Baud::buildUi()
     protocolGrid->addWidget(m_protocolCombo, 0, 1, 1, 2);
     protocolGrid->addLayout(protocolButtons, 1, 1, 1, 2);
     protocolGrid->setColumnStretch(1, 1);
+    protocolGrid->setVerticalSpacing(6);
+    protocolGrid->setContentsMargins(10, 12, 10, 8);
     leftLayout->addWidget(protocolGroup, 0);
 
-    QGroupBox *channelGroup = new QGroupBox(QStringLiteral("通道"), left);
+    // 通道与测量合并面板：每行一个通道（行号即通道号），
+    // 列依次为：显示（勾选）/ 通道（色块+名称）/ 当前 / 最小 / 最大 / 平均 / 中位。
+    // 原先两张表各列一遍通道名，既重复又把测量表限死在 120 px（只看得到三四行）。
+    QGroupBox *channelGroup = new QGroupBox(QStringLiteral("通道与测量"), left);
     QVBoxLayout *channelLayout = new QVBoxLayout(channelGroup);
     channelLayout->setContentsMargins(10, 14, 10, 10);
+    channelLayout->setSpacing(6);
 
-    m_channelTable = new QTableWidget(0, 5, channelGroup);
-    m_channelTable->setHorizontalHeaderLabels(
-        {QStringLiteral("显示"), QStringLiteral("通道"), QStringLiteral("当前值"),
-         QStringLiteral("最小"), QStringLiteral("最大")});
-    // 只有“通道”列可编辑（双击改名），其余列的单元格没有 Editable 标记
-    m_channelTable->setEditTriggers(QAbstractItemView::DoubleClicked
-                                    | QAbstractItemView::EditKeyPressed
-                                    | QAbstractItemView::AnyKeyPressed);
-    m_channelTable->setSelectionMode(QAbstractItemView::NoSelection);
-    m_channelTable->setAlternatingRowColors(true);
-    m_channelTable->setShowGrid(false);
-    m_channelTable->verticalHeader()->setVisible(false);
-    m_channelTable->verticalHeader()->setDefaultSectionSize(24);
-    QHeaderView *channelHeader = m_channelTable->horizontalHeader();
-    channelHeader->setSectionResizeMode(0, QHeaderView::Fixed);
-    channelHeader->setSectionResizeMode(1, QHeaderView::Fixed);
-    channelHeader->setSectionResizeMode(2, QHeaderView::Stretch);
-    channelHeader->setSectionResizeMode(3, QHeaderView::Fixed);
-    channelHeader->setSectionResizeMode(4, QHeaderView::Fixed);
-    m_channelTable->setColumnWidth(0, 34);
-    // 名称列放宽：自定义名称（甚至“码名：码值”式的当前值）容易被省略号截断
-    m_channelTable->setColumnWidth(1, 96);
-    m_channelTable->setColumnWidth(3, 52);
-    m_channelTable->setColumnWidth(4, 52);
-    channelLayout->addWidget(m_channelTable);
-
-    // 通道配置入口：自定义名称、通道类型（状态码 / 错误码）与码表
-    m_channelConfigButton = new QPushButton(QStringLiteral("通道配置…"), channelGroup);
-    m_channelConfigButton->setToolTip(QStringLiteral(
-        "自定义通道名称、通道类型（状态码 / 错误码）与码值表；"
-        "也可以直接双击通道表里的名称列改名"));
-    channelLayout->addWidget(m_channelConfigButton);
-    leftLayout->addWidget(channelGroup, 1);
-
-    // 测量区间面板：A/B 之间的每通道统计（最小 / 最大 / 平均 / 中位数）。
-    // 原先挤在波形下方的小字标签看不清，这里单独开一块区域放在通道表下面。
-    QGroupBox *measureGroup = new QGroupBox(QStringLiteral("测量区间（A→B）"), left);
-    QVBoxLayout *measureLayout = new QVBoxLayout(measureGroup);
-    measureLayout->setContentsMargins(10, 14, 10, 10);
-    measureLayout->setSpacing(6);
-
-    // 摘要与 Δt 并排：Δt 是这里最主要的信息，用更大字号，摘要让出宽度
+    // A/B 摘要与 Δt 并排：Δt 是区间测量的核心信息，用更大字号右对齐
     QHBoxLayout *measureHeaderLayout = new QHBoxLayout;
     measureHeaderLayout->setContentsMargins(0, 0, 0, 0);
     measureHeaderLayout->setSpacing(8);
 
     m_measureSummary = new QLabel(
-        QStringLiteral("A 左边界  →  B 右边界"), measureGroup);
+        QStringLiteral("A 左边界  →  B 右边界"), channelGroup);
+    m_measureSummary->setObjectName(QStringLiteral("measureSummary"));
     m_measureSummary->setFont(QFont(QStringLiteral("Consolas"), 9));
     m_measureSummary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_measureSummary->setToolTip(QStringLiteral(
+        "A / B 测量游标位置：单击波形上的竖线设为 A，Shift+单击设为 B；"
+        "未设置手动游标时 A/B 跟随缓冲窗口左右边界。下面四列统计该区间内的数据。"));
     measureHeaderLayout->addWidget(m_measureSummary, 1);
 
-    m_measureDelta = new QLabel(QStringLiteral("Δt --"), measureGroup);
+    m_measureDelta = new QLabel(QStringLiteral("Δt --"), channelGroup);
+    m_measureDelta->setObjectName(QStringLiteral("measureDelta"));
     QFont deltaFont(QStringLiteral("Consolas"), 12);
     deltaFont.setBold(true);
     m_measureDelta->setFont(deltaFont);
     m_measureDelta->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_measureDelta->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_measureDelta->setToolTip(QStringLiteral("A→B 测量区间的时间跨度（绝对值）"));
     measureHeaderLayout->addWidget(m_measureDelta, 0);
 
-    measureLayout->addLayout(measureHeaderLayout);
+    channelLayout->addLayout(measureHeaderLayout);
 
-    // 每通道一行：通道名 + 区间最小 / 最大 / 平均 / 中位数。
-    // 五列在 320 px 的左侧面板里仍然放得下（通道列固定，其余等分）。
-    m_measureTable = new QTableWidget(0, 5, measureGroup);
-    m_measureTable->setHorizontalHeaderLabels(
-        {QStringLiteral("通道"), QStringLiteral("最小"), QStringLiteral("最大"),
-         QStringLiteral("平均"), QStringLiteral("中位")});
-    m_measureTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_measureTable->setSelectionMode(QAbstractItemView::NoSelection);
-    m_measureTable->setAlternatingRowColors(true);
-    m_measureTable->setShowGrid(false);
-    m_measureTable->verticalHeader()->setVisible(false);
-    m_measureTable->verticalHeader()->setDefaultSectionSize(24);
-    m_measureTable->setFont(QFont(QStringLiteral("Consolas"), 10));
-    QHeaderView *measureHeader = m_measureTable->horizontalHeader();
-    measureHeader->setSectionResizeMode(0, QHeaderView::Fixed);
-    for (int column = 1; column < 5; ++column)
-        measureHeader->setSectionResizeMode(column, QHeaderView::Stretch);
-    m_measureTable->setColumnWidth(0, 62);
-    // 通道多时表格内部滚动，别把左侧面板顶爆
-    m_measureTable->setMaximumHeight(120);
-    measureLayout->addWidget(m_measureTable);
-    leftLayout->addWidget(measureGroup, 0);
+    m_channelTable = new QTableWidget(0, 7, channelGroup);
+    m_channelTable->setObjectName(QStringLiteral("channelTable"));
+    m_channelTable->setHorizontalHeaderLabels(
+        {QStringLiteral("显示"), QStringLiteral("通道"), QStringLiteral("当前"), QStringLiteral("最小"),
+         QStringLiteral("最大"), QStringLiteral("平均"), QStringLiteral("中位")});
+    m_channelTable->horizontalHeader()->setSectionsClickable(false);
+    m_channelTable->horizontalHeader()->setToolTip(
+        QStringLiteral("当前：最近一个采样值\n最小/最大/平均/中位：A→B 测量区间统计（仅已勾选通道）"));
+    // 只有“通道”列可编辑（双击改名），其余列的单元格没有 Editable 标记
+    m_channelTable->setEditTriggers(QAbstractItemView::DoubleClicked
+                                    | QAbstractItemView::EditKeyPressed);
+    m_channelTable->setSelectionMode(QAbstractItemView::NoSelection);
+    m_channelTable->setAlternatingRowColors(true);
+    m_channelTable->setShowGrid(false);
+    m_channelTable->verticalHeader()->setVisible(false);
+    m_channelTable->verticalHeader()->setDefaultSectionSize(24);
+    m_channelTable->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    QHeaderView *channelHeader = m_channelTable->horizontalHeader();
+    channelHeader->setSectionResizeMode(0, QHeaderView::Fixed);
+    channelHeader->setSectionResizeMode(1, QHeaderView::Fixed);
+    for (int column = 2; column < 7; ++column)
+        channelHeader->setSectionResizeMode(column, QHeaderView::Stretch);
+    // 列宽经原生 Windows QPA 逐像素验证：5 个数值列全部 Stretch，
+    // 最小左栏宽（430）且 64 行出垂直滚动条时每列仍可分到 >= 58 px，
+    // 可完整显示 0.123457 / -123.457 / 1234.57 / -1234.57 / 999999 等 6 位有效数字。
+    m_channelTable->setColumnWidth(0, 34);
+    m_channelTable->setColumnWidth(1, 62);
+    m_channelTable->setFont(QFont(QStringLiteral("Consolas"), 9));
+    channelLayout->addWidget(m_channelTable);
+
+    // 通道配置入口：自定义名称、通道类型（状态码 / 错误码）与码表
+    m_channelConfigButton = new QPushButton(QStringLiteral("通道配置…"), channelGroup);
+    m_channelConfigButton->setFixedHeight(26);
+    m_channelConfigButton->setToolTip(QStringLiteral(
+        "自定义通道名称、通道类型（状态码 / 错误码）与码值表；"
+        "也可以直接双击通道表“通道”列的名称改名；"
+        "勾选“显示”列可切换该通道是否显示并参与区间统计"));
+    channelLayout->addWidget(m_channelConfigButton);
+    leftLayout->addWidget(channelGroup, 1);
 
     // 右侧波形 / 原始数据区
     QWidget *right = new QWidget(splitter);
@@ -683,7 +672,8 @@ void Baud::buildUi()
     m_followButton = new QPushButton(QStringLiteral("跟随最新"), scopeBar);
     m_followButton->setCheckable(true);
     m_followButton->setChecked(true);
-    m_followButton->setToolTip(QStringLiteral("跟随最新并自动缩放 Y 轴"));
+    m_followButton->setToolTip(QStringLiteral(
+        "跟随最新并自动缩放 Y 轴（开启时滚轮缩放 X 只改变跟随的时间跨度，波形继续滚动）"));
     scopeBarLayout->addWidget(m_followButton);
     m_clearMarkersButton = new QPushButton(QStringLiteral("清除游标"), scopeBar);
     scopeBarLayout->addWidget(m_clearMarkersButton);
@@ -749,7 +739,7 @@ void Baud::buildUi()
     splitter->addWidget(right);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
-    splitter->setSizes(QList<int>() << 340 << 940);
+    splitter->setSizes(QList<int>() << 470 << 810);
 
     // 状态栏
     m_statusState = new QLabel(QStringLiteral("未连接"), this);
@@ -804,16 +794,23 @@ void Baud::buildUi()
     });
     connect(m_clearMarkersButton, &QPushButton::clicked,
             m_scope, &ScopePlot::clearMarkers);
-    // 测量结果直接渲染到左下的独立面板：A/B 摘要 + 大字 Δt + 每通道极值表
+    // 合并后的通道与测量表：A/B 摘要 + 大字 Δt 更新顶部栏，
+    // 区间统计写入缓存并回填各行的“最小/最大/平均/中位”列。
     connect(m_scope, &ScopePlot::measurementChanged, this,
             [this](const MeasurementInfo &info) {
                 if (!info.hasRange) {
                     m_measureSummary->setText(QStringLiteral("测量游标：A / B 未定义"));
                     m_measureDelta->setText(QStringLiteral("Δt --"));
                 } else {
-                    m_measureSummary->setText(QStringLiteral("A %1  →  B %2")
-                                                  .arg(TimeFormat::format(info.from))
-                                                  .arg(TimeFormat::format(info.to)));
+                    const QString rangeText = QStringLiteral("A %1 → B %2")
+                                                  .arg(TimeFormat::formatCompact(info.from),
+                                                       TimeFormat::formatCompact(info.to));
+                    m_measureSummary->setText(rangeText);
+                    m_measureSummary->setToolTip(QStringLiteral(
+                        "A：%1\nB：%2\n单击波形竖线设为 A，Shift+单击设为 B；"
+                        "未设手动游标时 A/B 为缓冲窗口左右边界")
+                                                    .arg(TimeFormat::format(info.from),
+                                                         TimeFormat::format(info.to)));
                     // 区间极值按 [min, max] 统计，Δt 也取绝对值，
                     // 否则 A 设在 B 右侧时会显示负值，与统计方向矛盾
                     m_measureDelta->setText(
@@ -822,54 +819,18 @@ void Baud::buildUi()
                                      : QStringLiteral("Δt 等待数据"));
                 }
 
-                const auto formatStat = [](bool hasData, double value) {
-                    return hasData && std::isfinite(value) ? ValueFormat::format(value)
-                                                           : QStringLiteral("--");
-                };
-
-                m_measureTable->setRowCount(info.stats.size());
-                for (int row = 0; row < info.stats.size(); ++row) {
-                    const MeasureStat &stat = info.stats.at(row);
-                    const auto ensureItem = [this, row](int column) {
-                        QTableWidgetItem *item = m_measureTable->item(row, column);
-                        if (!item) {
-                            item = new QTableWidgetItem;
-                            item->setFlags(Qt::ItemIsEnabled);
-                            m_measureTable->setItem(row, column, item);
-                        }
-                        return item;
-                    };
-
-                    QTableWidgetItem *nameItem = ensureItem(0);
-                    nameItem->setText(m_channelConfig.channelName(stat.channel));
-                    nameItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-                    nameItem->setForeground(Theme::channelColor(stat.channel));
-                    // 行的顺序只包含可见通道，主题切换要按真实通道号重新取色
-                    nameItem->setData(Qt::UserRole, stat.channel);
-
-                    // 单元格显示 6 位有效数字，完整精度与样本数放 tooltip
-                    const struct {
-                        int column;
-                        double value;
-                        QString label;
-                    } columns[] = {
-                        {1, stat.minValue, QStringLiteral("区间最小值")},
-                        {2, stat.maxValue, QStringLiteral("区间最大值")},
-                        {3, stat.meanValue, QStringLiteral("区间平均值")},
-                        {4, stat.medianValue, QStringLiteral("区间中位数")},
-                    };
-                    for (const auto &spec : columns) {
-                        QTableWidgetItem *item = ensureItem(spec.column);
-                        item->setText(formatStat(stat.hasData, spec.value));
-                        item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-                        item->setToolTip(
-                            stat.hasData
-                                ? QStringLiteral("%1：%2\n区间样本数：%3")
-                                      .arg(spec.label, ValueFormat::formatExact(spec.value),
-                                           QString::number(stat.count))
-                                : QStringLiteral("该通道在区间内没有有效样本"));
-                    }
+                m_rangeStats.clear();
+                for (const MeasureStat &stat : info.stats) {
+                    RangeStatCache cached;
+                    cached.hasData = stat.hasData;
+                    cached.count = stat.count;
+                    cached.minValue = stat.minValue;
+                    cached.maxValue = stat.maxValue;
+                    cached.meanValue = stat.meanValue;
+                    cached.medianValue = stat.medianValue;
+                    m_rangeStats.insert(stat.channel, cached);
                 }
+                applyMeasurementToTable();
             });
     connect(m_sendButton, &QPushButton::clicked, this, &Baud::onSendClicked);
     connect(m_sendEdit, &QLineEdit::returnPressed, this, &Baud::onSendClicked);
@@ -882,25 +843,38 @@ void Baud::buildUi()
             [this](QTableWidgetItem *item) {
                 if (!item || !m_scope)
                     return;
+
                 if (item->column() == 0) {
-                    m_scope->setChannelVisible(item->row(),
-                                               item->checkState() == Qt::Checked);
+                    const int channel = item->row();
+                    const bool checked = item->checkState() == Qt::Checked;
+                    if (m_scope->isChannelVisible(channel) != checked) {
+                        m_scope->setChannelVisible(channel, checked);
+                        // ScopePlot::setChannelVisible 通常同步发 measurementChanged；
+                        // 若因区间未定义等原因去重 key 未变而没发信号，这里同步清理缓存
+                        if (!checked)
+                            m_rangeStats.remove(channel);
+                        applyMeasurementToTable();
+                    }
                     return;
                 }
+
                 if (item->column() == 1) {
-                    // 双击改名：立刻同步到图例与悬停提示
+                    // 双击“通道”列改名：立刻同步到图例与悬停提示
                     const int channel = item->row();
                     const QString name = item->text().trimmed();
-                    m_channelConfig.setChannelName(channel, name);
-                    if (name.isEmpty()) {
-                        // 留空则回退到默认名称，保持表与图例一致
-                        QSignalBlocker blocker(m_channelTable);
-                        item->setText(m_channelConfig.channelName(channel));
-                    }
+                    // 与默认名 CH{n} 相同视为“未自定义”，不往配置里写显式名称
+                    const QString defaultName = QStringLiteral("CH%1").arg(channel);
+                    m_channelConfig.setChannelName(
+                        channel, (name.isEmpty() || name == defaultName) ? QString() : name);
                     m_channelConfig.save();
                     m_scope->refreshChannelNames();
+
+                    const QString effectiveName = m_channelConfig.channelName(channel);
+                    if (item->text() != effectiveName) {
+                        QSignalBlocker blocker(m_channelTable);
+                        item->setText(effectiveName);
+                    }
                     item->setToolTip(channelTypeTooltip(channel));
-                    updateMeasureChannelNames();
                 }
             });
 
@@ -1995,8 +1969,10 @@ void Baud::rebuildChannelTable(int channelCount)
     QSignalBlocker blocker(m_channelTable);
     m_channelTable->setRowCount(0);
     m_channelTable->setRowCount(channelCount);
+    m_rangeStats.clear();
 
     for (int channel = 0; channel < channelCount; ++channel) {
+        // 行号恒等于通道号（0..N-1 顺序创建），合并后未勾选通道也不会从表中消失
         QTableWidgetItem *checkItem = new QTableWidgetItem;
         checkItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
         checkItem->setCheckState(Qt::Checked);
@@ -2005,16 +1981,18 @@ void Baud::rebuildChannelTable(int channelCount)
         QTableWidgetItem *nameItem = new QTableWidgetItem(
             channelSwatch(channel), m_channelConfig.channelName(channel));
         nameItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsEditable);
+        nameItem->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         nameItem->setToolTip(channelTypeTooltip(channel));
         m_channelTable->setItem(channel, 1, nameItem);
 
-        for (int column = 2; column <= 4; ++column) {
+        for (int column = 2; column <= 6; ++column) {
             QTableWidgetItem *valueItem = new QTableWidgetItem(QStringLiteral("--"));
             valueItem->setFlags(Qt::ItemIsEnabled);
             valueItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             m_channelTable->setItem(channel, column, valueItem);
         }
     }
+    applyMeasurementToTable();
 }
 
 void Baud::updateChannelTable()
@@ -2027,23 +2005,11 @@ void Baud::updateChannelTable()
     if (latest.size() != channelCount)
         return;
 
-    const qint64 to = m_store.sampleCount() - 1;
-    const qint64 from = std::max(m_store.firstStoredIndex(), to - 999);
-
-    // 单元格窄，定点显示可能被裁：悬停时给出完整精度
-    const auto setValueCell = [this](int row, int column, bool hasValue, double value) {
-        QTableWidgetItem *item = m_channelTable->item(row, column);
-        const QString text = hasValue ? ValueFormat::format(value) : QStringLiteral("--");
-        const QString tip = hasValue ? ValueFormat::formatExact(value) : QString();
-        if (item->text() != text)
-            item->setText(text);
-        if (item->toolTip() != tip)
-            item->setToolTip(tip);
-    };
-
     QSignalBlocker blocker(m_channelTable);
     for (int channel = 0; channel < channelCount; ++channel) {
-        // 当前值：命中码表时显示“码名：码值”，否则显示数值
+        // 第 2 列“当前”：最新采样值，命中码表时显示“码名：码值”；
+        // 区间四列（第 3~6 列）交给 measurementChanged + applyMeasurementToTable，
+        // 避免 4 Hz 的当前值刷新覆盖更精确或节流周期不同的区间统计。
         const double current = latest.at(channel);
         const QString code = m_channelConfig.codeName(channel, current);
         if (QTableWidgetItem *item = m_channelTable->item(channel, 2)) {
@@ -2060,13 +2026,76 @@ void Baud::updateChannelTable()
             if (item->toolTip() != tip)
                 item->setToolTip(tip);
         }
+    }
 
-        // 通道表只关心最近 1000 点的最小 / 最大，与测量面板共用 rangeStats，
-        // 免得“是否跳过 nan”在两条路径上出现分歧（这里不传 computeMedian）。
-        const ChannelStore::RangeStats stats =
-            m_store.rangeStats(channel, from, to, /*computeMedian=*/false);
-        setValueCell(channel, 3, stats.hasData, stats.minValue);
-        setValueCell(channel, 4, stats.hasData, stats.maxValue);
+    // 数据已到达时，确保没有区间统计的行也填上 --（而不是一直空白）
+    applyMeasurementToTable();
+}
+
+// 把缓存的 A→B 区间统计回填到合并表的“最小 / 最大 / 平均 / 中位”四列。
+// 未勾选的通道保留行与当前值，区间列显示 -- 并弱化文字颜色。
+void Baud::applyMeasurementToTable()
+{
+    if (!m_channelTable || m_channelTable->rowCount() <= 0)
+        return;
+
+    QSignalBlocker blocker(m_channelTable);
+    const QColor muted = Theme::colors().textDisabled;
+    const QColor normal = Theme::colors().text;
+
+    const auto formatStat = [](bool hasData, double value) {
+        return hasData && std::isfinite(value) ? ValueFormat::format(value)
+                                               : QStringLiteral("--");
+    };
+
+    for (int row = 0; row < m_channelTable->rowCount(); ++row) {
+        QTableWidgetItem *checkItem = m_channelTable->item(row, 0);
+        if (!checkItem)
+            continue;
+        const bool visible = checkItem->checkState() == Qt::Checked;
+        const auto it = m_rangeStats.constFind(row);
+        const bool hasEntry = visible && it != m_rangeStats.constEnd();
+        const RangeStatCache stat = hasEntry ? it.value() : RangeStatCache{};
+        const bool hasData = stat.hasData;
+
+        const struct {
+            int column;
+            double RangeStatCache::*member;
+            const char *label;
+        } columns[] = {
+            {3, &RangeStatCache::minValue, "区间最小值"},
+            {4, &RangeStatCache::maxValue, "区间最大值"},
+            {5, &RangeStatCache::meanValue, "区间平均值"},
+            {6, &RangeStatCache::medianValue, "区间中位数"},
+        };
+
+        for (const auto &spec : columns) {
+            QTableWidgetItem *cell = m_channelTable->item(row, spec.column);
+            if (!cell)
+                continue;
+            const QString text = hasData ? formatStat(true, stat.*spec.member)
+                                         : QStringLiteral("--");
+            if (cell->text() != text)
+                cell->setText(text);
+
+            QString tip;
+            if (!visible) {
+                tip = QStringLiteral("通道未勾选显示，不参与区间统计");
+            } else if (hasData) {
+                tip = QStringLiteral("%1：%2\n区间样本数：%3")
+                          .arg(QString::fromUtf8(spec.label),
+                               ValueFormat::formatExact(stat.*spec.member),
+                               QString::number(stat.count));
+            } else {
+                tip = QStringLiteral("该通道在 A→B 区间内没有有效样本");
+            }
+            if (cell->toolTip() != tip)
+                cell->setToolTip(tip);
+
+            const QColor color = visible ? normal : muted;
+            if (cell->foreground().color() != color)
+                cell->setForeground(color);
+        }
     }
 }
 
@@ -2097,7 +2126,7 @@ void Baud::showChannelConfigDialog()
     statusBar()->showMessage(QStringLiteral("通道配置已保存"), 3000);
 }
 
-// 配置改动后同步到图例、通道表与测量面板
+// 配置改动后同步到图例与合并后的通道表
 void Baud::applyChannelConfigToUi()
 {
     if (m_scope)
@@ -2114,24 +2143,6 @@ void Baud::applyChannelConfigToUi()
                 item->setText(name);
             item->setToolTip(channelTypeTooltip(channel));
         }
-    }
-
-    updateMeasureChannelNames();
-}
-
-// 测量面板只显示可见通道，通道改名后要同步名称
-void Baud::updateMeasureChannelNames()
-{
-    if (!m_measureTable)
-        return;
-
-    QSignalBlocker blocker(m_measureTable);
-    for (int row = 0; row < m_measureTable->rowCount(); ++row) {
-        QTableWidgetItem *item = m_measureTable->item(row, 0);
-        if (!item)
-            continue;
-        const int channel = item->data(Qt::UserRole).toInt();
-        item->setText(m_channelConfig.channelName(channel));
     }
 }
 
@@ -2196,16 +2207,8 @@ void Baud::onThemeToggled()
 
     refreshChannelSwatches();
 
-    // 通道色块是图标，表内文字靠全局样式表刷新；测量面板的通道色需要重画一次
-    if (m_measureTable) {
-        for (int row = 0; row < m_measureTable->rowCount(); ++row) {
-            QTableWidgetItem *item = m_measureTable->item(row, 0);
-            if (!item)
-                continue;
-            const int channel = item->data(Qt::UserRole).toInt();
-            item->setForeground(Theme::channelColor(channel));
-        }
-    }
+    // 单元格显式设置了前景色（区间列的常规/弱化色），切主题后按新令牌重刷一次
+    applyMeasurementToTable();
 
     if (m_updateDialog)
         m_updateDialog->applyTheme();
@@ -2323,6 +2326,7 @@ void Baud::resetSession()
         m_scope->clearData();
     }
     m_channelTable->setRowCount(0);
+    m_rangeStats.clear();
     m_lastChannelCount = 0;
     m_plotDirty = false;
     m_rawMonitor->clear();

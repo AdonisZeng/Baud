@@ -106,8 +106,9 @@ ScopePlot::ScopePlot(QWidget *parent)
     applyTheme();   // 此时游标/气泡已创建，统一按当前主题刷一遍
     m_measureTimer.start();
 
-    // 用户拖动/滚轮改变 X 范围时关闭跟随最新；改变 Y 范围时关闭自动 Y。
-    // 程序内的跟随刷新通过 m_settingRange 排除，不会误关。
+    // 用户拖动平移改变 X 范围时关闭跟随最新；改变 Y 范围时关闭自动 Y。
+    // 滚轮缩放 X 在跟随状态下走 wheelEvent 的 setXRangeProgrammatic（不触发这里），
+    // 程序内的跟随刷新也通过 m_settingRange 排除，不会误关。
     connect(xAxis, qOverload<const QCPRange &>(&QCPAxis::rangeChanged), this,
             [this](const QCPRange &) {
                 syncMarkers();
@@ -444,6 +445,13 @@ void ScopePlot::setChannelVisible(int channel, bool visible)
     updateMeasurement();
 }
 
+bool ScopePlot::isChannelVisible(int channel) const
+{
+    if (channel < 0 || channel >= m_graphs.size())
+        return false;
+    return m_graphs.at(channel)->visible();
+}
+
 void ScopePlot::setFollowLatest(bool follow)
 {
     setFollow(follow, follow);
@@ -486,6 +494,7 @@ void ScopePlot::clearGraphData()
 
     m_latestSample = -1;
     m_latestTime = 0.0;
+    m_followXSpanSec = 0.0;
     setFollow(true, true);
     if (m_hint)
         m_hint->setVisible(true);
@@ -551,14 +560,26 @@ void ScopePlot::refresh()
     replot(QCustomPlot::rpQueuedReplot);
 }
 
-// 把跟随窗口对齐到“最新时刻 - 窗口长度”。无数据时 m_latestTime 为 0，
-// 窗口即 [-span, 0]，这样左右边界在连接前就已经在画布上。
+// 把跟随窗口右端对齐到最新时刻。未缩放时窗口为缓冲区两端（无数据时即 [-span, 0]，
+// 让左右边界在连接前就可见）；若用户在跟随状态下滚轮缩放了 X（m_followXSpanSec > 0），
+// 则保持缩放后的时间跨度、右端仍钉在最新时刻继续滚动，不会把放大效果弹回全窗口。
 // 导入（无限制）模式下没有固定窗口长度，直接显示全部已加载数据。
 void ScopePlot::applyWindow()
 {
     double lower = 0.0;
     double upper = 0.0;
     bufferRange(lower, upper);
+    if (m_followLatest && m_followXSpanSec > 0.0) {
+        const double bufWidth = upper - lower;
+        const double minSpan = std::min(bufWidth, minFollowSpanSeconds());
+        const double width = std::clamp(m_followXSpanSec, minSpan, bufWidth);
+        if (width > 0.0 && width < bufWidth - qMax(1e-9, bufWidth * 1e-6)) {
+            lower = upper - width;
+        } else {
+            // 已达到整缓冲宽度：清掉自定义跨度，回到标准整缓冲跟随
+            m_followXSpanSec = 0.0;
+        }
+    }
     setXRangeProgrammatic(lower, upper);
     syncMarkers();
 }
@@ -615,6 +636,47 @@ void ScopePlot::bufferRange(double &lower, double &upper) const
 
     if (!(upper > lower))
         lower = upper - span;
+}
+
+// 估计当前有效采样周期（秒）：用于限制最小缩放跨度，避免视窗窄于一个采样间隔。
+double ScopePlot::estimatedPeriodSeconds() const
+{
+    if (std::isfinite(m_samplePeriod) && m_samplePeriod > 0.0)
+        return m_samplePeriod;
+    if (m_store && m_store->estimatedPeriod() > 0.0)
+        return m_store->estimatedPeriod();
+
+    // 兜底：从任意一条曲线的末尾最多 500 个相邻点间隔取平均（忽略断流 NaN 大间隔）
+    for (const QCPGraph *graph : m_graphs) {
+        const auto data = graph->data();
+        if (data->size() < 2)
+            continue;
+        auto itEnd = data->constEnd();
+        auto itBack = std::prev(itEnd);
+        double refT = itBack->key;
+        double sum = 0.0;
+        int n = 0;
+        for (int scanned = 0; itBack != data->constBegin() && scanned < 500; ++scanned) {
+            --itBack;
+            const double dt = refT - itBack->key;
+            if (std::isfinite(dt) && dt > 0.0) {
+                sum += dt;
+                ++n;
+                refT = itBack->key;
+            }
+        }
+        if (n > 0)
+            return sum / n;
+    }
+    return 0.0;
+}
+
+double ScopePlot::minFollowSpanSeconds() const
+{
+    const double period = estimatedPeriodSeconds();
+    // 周期未知时保持最小 1 ms；已知周期时至少容纳 20 个采样间隔，
+    // 让 50 Hz / 100 Hz / 200 Hz / 1 kHz 等信号放大到极限仍有可读的折线段。
+    return period > 0.0 ? std::max(0.001, period * 20.0) : 0.001;
 }
 
 // 用户缩放/拖动后调用：视窗宽度不超过缓冲区长度，且左右边界不越出缓冲区。
@@ -1361,6 +1423,8 @@ void ScopePlot::setViewSpan(qint64 span)
     // 缓冲变短时立即裁剪，变长也不能把已丢弃的数据找回来
     trimGraphData();
 
+    // 用户修改缓冲窗口后回到整缓冲跟随，避免旧缩放跨度掩盖新窗口长度
+    m_followXSpanSec = 0.0;
     if (m_followLatest) {
         // 跟随最新时窗口就是整个缓冲区；暂停或还没数据时右端是 0
         applyWindow();
@@ -1400,6 +1464,7 @@ void ScopePlot::setBufferUnlimited(bool unlimited)
 
 void ScopePlot::resetView()
 {
+    m_followXSpanSec = 0.0;
     setFollow(true, true);
     applyWindow();
     setYRangeProgrammatic(-1, 1);
@@ -1471,43 +1536,76 @@ void ScopePlot::wheelEvent(QWheelEvent *event)
 
     const double steps = event->angleDelta().y() / 120.0;
     if (!qFuzzyIsNull(steps)) {
-        // 已经显示整个缓冲窗口时，继续缩小 X 只会误关“跟随最新”却看不到变化。
-        // 宽度上限取 bufferRange()：容量上限（200000 点）先于窗口长度生效时，
-        // 真实可显示范围比“缓冲窗口(ms)”短，按 m_viewSpan 判断会永远为假，
-        // 于是“缩小 X”反复把跟随关掉却看不到任何变化。
-        double lowerBound = 0.0;
-        double upperBound = 0.0;
-        bufferRange(lowerBound, upperBound);
-        const double maxWidth = upperBound - lowerBound;
-        const bool xAtMaxWidth = m_followLatest && maxWidth > 0.0
-                                 && xAxis->range().size() >= maxWidth - 1e-9;
-
         const double factor = std::pow(0.85, steps);
         if (onY) {
+            // 右侧 Y 刻度带滚轮：只缩 Y（由 rangeChanged 关闭自动 Y），不影响 X 跟随
             yAxis->scaleRange(factor, yAxis->pixelToCoord(pos.y()));
         } else {
-            if (!(factor > 1.0 && xAtMaxWidth))
+            double lowerBound = 0.0;
+            double upperBound = 0.0;
+            bufferRange(lowerBound, upperBound);
+            const double maxWidth = upperBound - lowerBound;
+
+            if (m_followLatest && maxWidth > 0.0) {
+                // 跟随最新时缩放 X：只改变视窗的时间跨度，不退出跟随。
+                // 右端始终以缓冲最新时刻为锚，缩放后波形继续从右往左滚动，不会跳变或定格。
+                // 上限取 bufferRange 宽度：容量上限先于窗口时长生效时同样不会夹出无效宽度。
+                const double currentWidth = m_followXSpanSec > 0.0
+                                                ? m_followXSpanSec
+                                                : xAxis->range().size();
+                // 最小跨度结合实测采样周期（至少 20 个采样间隔），防止 200 Hz 等
+                // 低采样率信号在固定 1 ms 跨度下只剩 1 个点、折线变空白。
+                const double minWidth = std::min(maxWidth, minFollowSpanSeconds());
+                double width = std::clamp(currentWidth * factor, minWidth, maxWidth);
+                if (width >= maxWidth - qMax(1e-9, maxWidth * 1e-6)) {
+                    m_followXSpanSec = 0.0;
+                    applyWindow();
+                } else {
+                    m_followXSpanSec = width;
+                    setXRangeProgrammatic(upperBound - width, upperBound);
+                }
+            } else if (!m_followLatest) {
+                // 已退出跟随（用户在回看历史）：滚轮只在原地缩放并夹在缓冲区内
                 xAxis->scaleRange(factor, xAxis->pixelToCoord(pos.x()));
-            if (onPlot)
+                clampXRange();
+            } else {
+                // 缓冲区宽度为 0 的兜底：用缩放范围并夹回缓冲
+                xAxis->scaleRange(factor, xAxis->pixelToCoord(pos.x()));
+                clampXRange();
+            }
+            // 自动 Y 开启时不在滚轮里强行缩放 Y，交给下面的 refresh() 按放大后
+            // 当前 X 窗口内的波形极值自动聚焦 Y（否则放大后波形反而缩成一条窄带）。
+            // 若用户先前已在右侧 Y 轴带手动固定过 Y（m_autoY == false），则按比例缩放 Y。
+            if (onPlot && !m_autoY)
                 yAxis->scaleRange(factor, yAxis->pixelToCoord(pos.y()));
-            // 缩放不能把视窗拉出缓冲区，也不能超过缓冲窗口长度
-            clampXRange();
         }
-        // 跟随/自动 Y 的关闭由 rangeChanged 处理：
-        // 只缩 Y 不会停掉 X 跟随，只缩 X 也不会冻结 Y 自动缩放。
+        // 关闭范围只作用于 Y 时：只缩 Y（onY 分支）会关闭自动 Y，不影响 X 跟随；
+        // 缩放 X（onX 或 onPlot）不关闭 X 跟随，自动 Y 开启时会自动适配当前视窗内波形。
         syncMarkers();
         updateMeasurement();
-        if (m_autoY && !m_paused && m_latestSample >= 0)
+        if (!m_paused && m_latestSample >= 0)
             refresh();
-        syncHover(pos);
+        else {
+            if (m_mouseInside)
+                syncHover(pos, false);
+            replot(QCustomPlot::rpQueuedReplot);
+        }
     }
     event->accept();
 }
 
 void ScopePlot::mouseMoveEvent(QMouseEvent *event)
 {
+    // 单击竖线设 A/B 时鼠标可能有 1~4 px 的轻微抖动，不能让这点位移触发轴平移
+    // 并把关跟随关掉；只有位移超过点击阈值（> 4 px）才算真正的左键平移。
+    if ((event->buttons() & Qt::LeftButton)
+        && (event->position().toPoint() - m_pressPosition).manhattanLength() <= 4) {
+        syncHover(event->position().toPoint());
+        return;
+    }
+
     QCustomPlot::mouseMoveEvent(event);
-    // 拖动改变坐标范围时，QCPAxis::rangeChanged 会自动关闭跟随/自动 Y；
+    // 拖动平移改变 X 范围时，QCPAxis::rangeChanged 会自动关闭跟随/自动 Y；
     // 平移不能越过缓冲区两端，否则画面会滑到没有数据的空白区
     if (event->buttons() & Qt::LeftButton)
         clampXRange();

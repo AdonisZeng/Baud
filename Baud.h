@@ -14,6 +14,7 @@
 #include <QMainWindow>
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QList>
 
 #include <atomic>
@@ -106,10 +107,11 @@ private:
     void refreshChannelSwatches();
     // 通道配置：自定义名称、通道类型（状态码/错误码）与码表
     void showChannelConfigDialog();
-    // 配置改动后同步到图例、通道表与测量面板
+    // 配置改动后同步到图例与合并后的通道/测量表
     void applyChannelConfigToUi();
-    // 测量面板的通道名（改名后同步）
-    void updateMeasureChannelNames();
+    // 把缓存的 A→B 区间统计写回合并表的“最小/最大/平均/中位”四列；
+    // 未勾选的通道保留行与当前值，区间列显示 -- 并弱化颜色
+    void applyMeasurementToTable();
     // 通道名称单元格的提示文字
     QString channelTypeTooltip(int channel) const;
     void updateThemeButton();
@@ -161,7 +163,6 @@ private:
     QPushButton *m_clearMarkersButton = nullptr;
     QLabel *m_measureSummary = nullptr;
     QLabel *m_measureDelta = nullptr;
-    QTableWidget *m_measureTable = nullptr;
     QPushButton *m_themeButton = nullptr;
     QPushButton *m_settingsButton = nullptr;
 
@@ -185,6 +186,18 @@ private:
 
     QTableWidget *m_channelTable = nullptr;
     QPushButton *m_channelConfigButton = nullptr;
+    // A→B 区间统计缓存（键为通道号，只含当前可见通道）：
+    // 由 ScopePlot::measurementChanged 写入，勾选/取消勾选时立即重算回填，
+    // 不必让 4 Hz 的“当前值”刷新去重复扫描大区间
+    struct RangeStatCache {
+        bool hasData = false;
+        qint64 count = 0;
+        double minValue = 0.0;
+        double maxValue = 0.0;
+        double meanValue = 0.0;
+        double medianValue = 0.0;
+    };
+    QHash<int, RangeStatCache> m_rangeStats;
     QPlainTextEdit *m_rawMonitor = nullptr;
     QComboBox *m_rawModeCombo = nullptr;
 

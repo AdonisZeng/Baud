@@ -278,6 +278,16 @@ QHeaderView::section {
     padding: 4px 6px;
     font-weight: 600;
 }
+/* 合并的「通道与测量」表有 7 列，表头内边距收窄到 2px，
+   让「显示」「中位」等两字表头在窄列里也不截断 */
+QTableWidget#channelTable QHeaderView::section {
+    background: @{panel};
+    color: @{headerText};
+    border: none;
+    border-bottom: 1px solid @{border};
+    padding: 4px 2px;
+    font-weight: 600;
+}
 QPlainTextEdit {
     background: @{monitorBackground};
     color: @{textMuted};

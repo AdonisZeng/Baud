@@ -12,10 +12,9 @@ Baud is a Windows serial-port host application for devices that send data with t
   - **JustFloat** — little-endian `float32` array terminated by `00 00 80 7F`.
   - **FireWater** — comma-separated text lines (an optional `channels:` group prefix is accepted).
   - **RawData** — raw byte stream, displayed as ASCII or HEX.
-- Real-time plot: dark and light themes (toggle at the top-right of the menu bar), real-time X axis (automatic Δt estimation) with always-visible buffer boundaries, legend, automatic Y range (until zoomed manually), wheel zoom on both axes, drag to pan, double-click to reset, pause and resume.
+- Real-time plot: dark and light themes (toggle at the top-right of the menu bar), real-time X axis (automatic Δt estimation) with always-visible buffer boundaries, legend, automatic Y range (until Y is zoomed manually), wheel zoom, drag to pan (dragging turns off “跟随最新”), double-click to reset, pause and resume. While “跟随最新” is on, wheel-zooming X only narrows the followed time span and the waveform keeps scrolling with the latest data.
 - Export/import: **文件 → 导出数据 → {CSV, Markdown, 精简 Markdown} → {保存, 另存为…}** writes the session as CSV (`time_s,ch0,…` with `#` metadata), a Markdown table, or a compact Markdown table where runs of identical channel values collapse into `t_start_s`/`t_end_s` intervals. **保存** writes to the default directory configured in **文件 → 设置…** without a dialog; **另存为…** picks a location and remembers that directory separately. **文件 → 导入数据** accepts CSV, Markdown and compact Markdown (format detected from the file content), rebuilds the timeline and replays the waveform. Plot interaction help lives in **帮助 → 操作指南**.
-- Channel table: visibility, color, current value and min/max of recent samples. Channels can be renamed (double-click the channel cell) and assigned a **channel type** with a user-defined code table (e.g. `RUN = 6`), so hover labels and the current value read `RUN：6` instead of a bare number; see **视图 → 通道配置…**.
-- Measurement panel (left column, below the channel table): Δt between the A/B cursors plus per-channel min/max/mean/median inside that interval.
+- Channel & measurement table (unified panel, left column): one row per channel with visibility checkbox, color, name, current value, and A→B interval min / max / mean / median. The header above shows the A/B timestamps and Δt. Channels can be renamed (double-click the channel cell) and assigned a **channel type** with a user-defined code table (e.g. `RUN = 6`), so hover labels and the current value read `RUN：6` instead of a bare number; see **视图 → 通道配置…**.
 - Send panel: ASCII or HEX input with CR/LF/CRLF line endings.
 - Serial I/O and parsing run in a worker thread; the UI refreshes in batches. Port enumeration also runs off the GUI thread.
 - Self-healing serial link: no unbounded blocking calls on the UI path, a receive watchdog that reconnects when a port silently stops delivering bytes, and a rebuilt worker thread when a driver call hangs — a dead USB device no longer requires unplugging it or restarting the app.
@@ -121,9 +120,8 @@ Baud 是一款 Windows 串口上位机，用于接收、解析并实时绘制采
   - **JustFloat**：小端 `float32` 数组 + 固定帧尾 `00 00 80 7F`。
   - **FireWater**：逗号分隔的 CSV 文本行，兼容 `channels: 1,2,3` 这种带组名前缀的写法。
   - **RawData**：原始字节流，按 ASCII 或 HEX 查看。
-- 实时波形：深色 / 浅色主题可切换（菜单栏右上角），X 轴为真实时间（自动估计 Δt）；“缓冲窗口(ms)”是数据保留时长，波形从右边界进入、到左边界移出，缩放到最宽时两条边界线正好贴住左右边缘；Y 轴刻度在右侧，图例在左上角；自动 Y 轴（手动缩放后关闭，双击恢复）、滚轮缩放 X/Y 轴、拖动、双击复位、暂停/恢复。
-- 通道面板：显示/隐藏、颜色、当前值、最近样本的最小/最大值。通道可双击“通道”列改名，也可指定**通道类型**并自定义码表（如 `RUN = 6`），命中码表时悬停标签与当前值显示 `RUN：6` 而非纯数值，配置入口见 **视图 → 通道配置…**。
-- 测量区间面板（左侧通道表下方）：显示 A/B 游标之间的 Δt，以及该区间内每个可见通道的最小 / 最大 / 平均 / 中位数。
+- 实时波形：深色 / 浅色主题可切换（菜单栏右上角），X 轴为真实时间（自动估计 Δt）；“缓冲窗口(ms)”是数据保留时长，波形从右边界进入、到左边界移出，缩放到最宽时两条边界线正好贴住左右边缘；Y 轴刻度在右侧，图例在左上角；自动 Y 轴（手动在 Y 轴带缩放后关闭，双击恢复）、滚轮缩放 X/Y、左键拖动平移、双击复位、暂停/恢复。**开启「跟随最新」时滚轮缩放 X 不会停住波形**：只改变跟随的时间跨度，右端继续钉在最新数据滚动（自动 Y 同步聚焦当前视窗极值）；左键拖动平移才会退出跟随以回看历史。
+- 通道与测量面板（左侧合并面板）：一张表按行列出每个通道的显示勾选、颜色、名称、当前值，以及 A/B 游标之间的最小 / 最大 / 平均 / 中位数，表上方显示 A/B 位置与 Δt。未勾选的通道保留行与当前值，区间列显示 `--`。通道可双击“通道”列改名，也可指定**通道类型**并自定义码表（如 `RUN = 6`），命中码表时悬停标签与当前值显示 `RUN：6` 而非纯数值，配置入口见 **视图 → 通道配置…**。
 - 发送栏：ASCII / HEX 输入，支持 CR、LF、CRLF 行尾。
 - 串口收发与解析在独立线程中运行，界面按批次刷新；串口枚举同样在后台线程完成，设备异常时界面不会卡顿。
 - 串口链路自愈：界面线程上不再有任何无超时的阻塞调用，接收看门狗会在端口“假活着”（长时间收不到任何字节）时自动重连，驱动调用卡死时直接重建工作线程——设备掉线后不必再拔 USB 或重启程序。

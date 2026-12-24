@@ -67,6 +67,7 @@ public:
     void appendFrames(const FrameBatch &frames, qint64 firstSampleIndex);
     void rebuildFromStore(const ChannelStore &store);
     void setChannelVisible(int channel, bool visible);
+    bool isChannelVisible(int channel) const;
     void setFollowLatest(bool follow);
     void setPaused(bool paused);
     // 实测采样周期（秒），用于判断数据流中断并断开折线
@@ -130,6 +131,12 @@ private:
     void setYRangeProgrammatic(double lower, double upper);
     // 缓冲区两端的时间坐标（左界/右界游标就画在这里，不再固定贴视口）
     void bufferRange(double &lower, double &upper) const;
+    // 估计当前有效采样周期（秒）：优先用上报的实测周期，其次 store 估计值，
+    // 都没有时从曲线末尾相邻点的平均间隔推算；无法估计返回 0。
+    double estimatedPeriodSeconds() const;
+    // 跟随状态滚轮缩放的最小时间跨度（秒）：至少容纳约 20 个采样点，
+    // 避免低采样率（如 200 Hz / 周期 5 ms）下放大到 1 ms 只剩 1 个点导致折线消失
+    double minFollowSpanSeconds() const;
     // 缩放/拖动后把 X 范围夹回缓冲窗口（宽度不超过窗口长度）
     void clampXRange();
     // 按缓冲时长裁剪曲线数据；kCapacity 点数上限仍然兜底
@@ -198,6 +205,10 @@ private:
     int m_measureB = kEndMarkerId;
     bool m_followLatest = true;
     bool m_autoY = true;
+    // 跟随最新时的自定义时间跨度（秒，对应 X 轴放大后的窗口宽度）：
+    // <= 0 表示未缩放、跟随整个缓冲区；> 0 时视窗为 [latest - m_followXSpanSec, latest]，
+    // 滚轮缩放 X 只改这个跨度，不退出跟随。
+    double m_followXSpanSec = 0.0;
     bool m_paused = false;
     // 为 true 时不按缓冲时长裁剪；缩放/平移范围改为“已加载数据的首尾”
     // （CSV 导入的离线数据，仍受 kCapacity 点数上限约束）
